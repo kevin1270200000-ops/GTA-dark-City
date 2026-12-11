@@ -1,0 +1,2474 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<title>เมืองมืด — ต้นแบบเกมเสียงแนว GTA</title>
+<meta name="claude:search" content="ต้นแบบเกมเสียงมุมมองจากด้านบนแนว GTA เล่นด้วยหูฟังและท่าทางสัมผัส เดินสำรวจเมืองใหญ่ที่มีถนน ทางเท้า ตึก ไฟจราจร คนเดินถนน รถยนต์ และมอเตอร์ไซค์ ขึ้นรถ แย่งรถ และขับรถได้ หน้าจอเกือบดำ เล่นด้วยเสียงเป็นหลัก">
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#e8e8e8;overscroll-behavior:none;touch-action:none;
+    -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;overflow:hidden;
+    font-family:system-ui,"Noto Sans Thai","Sarabun",sans-serif}
+  #map{position:fixed;inset:0;width:100%;height:100%}
+  #pad{position:fixed;inset:0;outline:none}
+  #say{position:fixed;left:20px;right:20px;top:calc(46px + env(safe-area-inset-top));font-size:19px;line-height:1.5;
+    text-align:center;white-space:pre-line;pointer-events:none;text-shadow:0 0 6px #000,0 0 3px #000}
+  #hud{position:fixed;top:max(12px,env(safe-area-inset-top));left:14px;right:14px;font-size:14px;color:#8a8a8a;
+    display:flex;justify-content:space-between;pointer-events:none}
+  #hpbar{position:fixed;top:calc(max(12px,env(safe-area-inset-top)) + 24px);left:14px;right:14px;height:4px;background:#222;pointer-events:none}
+  #hpfill{height:100%;width:0;background:#4caf50;transition:width .15s}
+  #start{position:fixed;inset:0;background:#000;color:#fff;border:0;font:inherit;font-size:26px;line-height:1.6;padding:30px;z-index:5}
+  #start small{display:block;font-size:15px;color:#999;margin-top:18px}
+  #warn{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom));left:0;right:0;text-align:center;font-size:13px;color:#c98;pointer-events:none}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<button id="start" aria-label="แตะเพื่อเริ่ม. ถ้าเปิด TalkBack อยู่ ให้แตะสองครั้งเพื่อเริ่ม แล้วปิด TalkBack ก่อนเล่น">
+  เมืองมืด<br>แตะหน้าจอเพื่อเริ่ม
+  <small>ต้นแบบเกมเสียงมุมมองจากด้านบน · ใส่หูฟังจะดีที่สุด<br>ถ้าเปิด TalkBack อยู่ ให้ปิดก่อนเล่น</small>
+</button>
+<div id="pad" tabindex="0"></div>
+<div id="say" aria-hidden="true"></div>
+<div id="hud"><span id="hudL"></span><span id="hudR"></span></div>
+<div id="hpbar"><div id="hpfill"></div></div>
+<div id="warn"></div>
+<div id="live" class="sr" aria-live="assertive"></div>
+
+<script>
+"use strict";
+/* =====================================================================
+   นักสู้ในความมืด — ต้นแบบเกมเสียง RPG มุมมองจากด้านบน
+   จอครึ่งล่าง = จอยสติ๊กเดิน   จอครึ่งบน = หันตัว / โจมตี / คุยกับ NPC
+   ระบบ: โซนหลายแผนที่ + ประตู, เมือง + NPC, ร้านค้า, ไอเทม, อุปกรณ์,
+         ภารกิจ, เสียงนำทาง, บันทึกเกม, ตายแล้วฟื้นที่เมือง
+   ===================================================================== */
+const $ = id => document.getElementById(id);
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+const now = () => performance.now() / 1000;
+const rnd = (a,b) => a + Math.random()*(b-a);
+const TAU = Math.PI * 2, STEP = Math.PI / 4;
+const wrap = a => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
+const store = {
+  get(k, d){ try { const v = localStorage.getItem('gta_'+k); return v == null ? d : JSON.parse(v); } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem('gta_'+k, JSON.stringify(v)); } catch(e){} },
+  del(k){ try { localStorage.removeItem('gta_'+k); } catch(e){} }
+};
+function vibrate(p){ try { navigator.vibrate && navigator.vibrate(p); } catch(e){} }
+
+/* ---------- ค่าที่ปรับได้ ---------- */
+const WLV = [ { n:'เดินปกติ', sp:2.2, st:.8 }, { n:'เดินเร็ว', sp:2.8, st:.8 }, { n:'วิ่งเหยาะ', sp:3.6, st:.9 } ];   // sp = ความเร็ว (หน่วยโลก/วินาที) · st = ระยะต่อก้าว (1 ก้าว = 1 ช่องที่เกมบอก)   // ความเร็ว (ช่อง/วินาที) และระยะต่อเสียงเท้า 1 ครั้ง
+const walkLv = () => WLV[store.get('walkLv', 1)] || WLV[1];
+const WALK = 3.9;    // ช่องต่อวินาที (เสียงเท้า 1 ครั้ง = 1 ช่อง)
+const DASH = 2.0;    // ระยะพุ่งหลบ
+const STALK = 2.9;   // ระยะที่ศัตรูยืนวนรอจังหวะ (นอกระยะต่อยของเรา)
+const TALK = 2.5;    // ระยะคุยกับ NPC
+
+const COMPASS = ['ทิศเหนือ','ทิศตะวันออกเฉียงเหนือ','ทิศตะวันออก','ทิศตะวันออกเฉียงใต้','ทิศใต้','ทิศตะวันตกเฉียงใต้','ทิศตะวันตก','ทิศตะวันตกเฉียงเหนือ'];
+const RELNAME = ['ข้างหน้า','หน้าขวา','ขวา','หลังขวา','ข้างหลัง','หลังซ้าย','ซ้าย','หน้าซ้าย'];
+const idx8 = a => ((Math.round(a / STEP) % 8) + 8) % 8;
+const relName = rel => RELNAME[idx8(rel)];
+const cells = d => Math.max(1, Math.round(d / walkLv().st));      // 1 ช่อง = 1 ก้าวเดิน
+
+/* ============ เสียงพูด ============ */
+const RATES = [1.0, 1.3, 1.6, 2.0];
+let rateIdx = store.get('rate', 1);
+let thVoice = null;
+function pickVoice(){
+  if (!('speechSynthesis' in window)) return;
+  const vs = speechSynthesis.getVoices();
+  thVoice = vs.find(v => /^th/i.test(v.lang)) || null;
+  $('warn').textContent = (vs.length && !thVoice) ? 'ไม่พบเสียงพูดภาษาไทย — ติดตั้ง Google Text-to-Speech แล้วเพิ่มภาษาไทย' : '';
+}
+if ('speechSynthesis' in window){ pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+/* ---- เสียงพูด ----
+   1) ถ้าอยู่ในแอป APK ที่เชื่อม Android TextToSpeech ไว้ (window.AndroidTTS) ใช้ตัวนั้น
+   2) ไม่งั้นใช้ speechSynthesis ของเบราว์เซอร์ (มีใน Chrome / Samsung Internet แต่ไม่มีใน WebView ของแอปอื่น)
+   ข้อความยาวจะถูกแบ่งเป็นท่อนสั้นๆ เพราะ Chrome บางรุ่นตัดเสียงที่ยาวเกิน 15 วินาที */
+const hasBridge = () => !!(window.AndroidTTS && window.AndroidTTS.speak);
+const hasWebTTS = () => 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+let speechOK = false, speechChecked = false;
+function chunks(text){
+  const parts = text.split(/(?<=\.)\s+/), out = [];
+  let cur = '';
+  for (const p of parts){ if ((cur + ' ' + p).length > 140 && cur){ out.push(cur); cur = p; } else cur = cur ? cur + ' ' + p : p; }
+  if (cur) out.push(cur);
+  return out;
+}
+function say(text, priority='normal'){
+  $('say').textContent = text;
+  if (hasBridge()){
+    if (priority === 'low' && window.AndroidTTS.isSpeaking && window.AndroidTTS.isSpeaking()) return null;
+    try { window.AndroidTTS.speak(text, priority === 'urgent'); speechOK = true; } catch(e){}
+    return null;
+  }
+  if (!hasWebTTS()){ speechProblem(); return null; }
+  if (priority === 'low' && (speechSynthesis.speaking || speechSynthesis.pending)) return null;
+  if (priority === 'urgent') speechSynthesis.cancel();
+  let last = null;
+  for (const c of chunks(text)){
+    const u = new SpeechSynthesisUtterance(c);
+    u.lang = 'th-TH'; if (thVoice) u.voice = thVoice; u.rate = RATES[rateIdx];
+    u.onstart = () => { speechOK = true; };
+    speechSynthesis.speak(u); last = u;
+  }
+  if (!speechChecked){ speechChecked = true; setTimeout(() => { if (!speechOK) speechProblem(); }, 3500); }
+  return last;
+}
+/* ไม่มีเสียงพูด: เตือนด้วยเสียงต่ำ 3 ครั้ง และแสดงข้อความให้คนที่มองเห็นช่วยแก้ */
+let problemShown = false;
+function speechProblem(){
+  if (problemShown) return; problemShown = true;
+  if (AC) [0,.35,.7].forEach(d => tone({f:160, type:'square', dur:.22, vol:.15, delay:d}));
+  const inApp = !('speechSynthesis' in window);
+  $('warn').style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));font-size:15px;line-height:1.5;color:#ffb74d;background:#1a1208;border:1px solid #5a3a10;border-radius:8px;padding:10px;text-align:left;pointer-events:none';
+  $('warn').textContent = inApp
+    ? 'ไม่มีเสียงพูด: หน้านี้เปิดอยู่ในตัวแสดงเว็บของแอป ซึ่งไม่มีระบบเสียงพูด — ให้เปิดลิงก์นี้ในแอป Chrome แทน'
+    : 'ไม่ได้ยินเสียงพูด: ตั้งค่า > การช่วยเหลือพิเศษ > เอาต์พุตการอ่านออกเสียง เลือก Google และภาษาไทย แล้วดาวน์โหลดข้อมูลเสียงภาษาไทย จากนั้นเปิดเกมใหม่';
+}
+
+/* ============ ระบบเสียง 3 มิติ ============
+   ทุกเสียงที่มีตำแหน่งผ่าน "สายเสียง" เดียวกัน:
+   แหล่งเสียง → กรองอากาศ (ไกล = เสียงแหลมหาย) → กรองด้านหลัง (หลัง = ทึบ ค่อยๆ ไล่ตามมุม)
+             → เสียงทุ้มใกล้ตัว → แยกเป็น  เสียงตรง → ตัววางทิศ (HRTF หรือ สเตอริโอ) → ลำโพง
+                                         เสียงก้อง → ห้องเสียงก้องของโซน → ลำโพง
+   ใกล้ = เสียงตรงเยอะ ก้องน้อย · ไกล = เสียงตรงน้อย ก้องเยอะ (เหมือนหูคนจริงใช้ตัดสินระยะ) */
+let AC = null, master = null, noiseBuf = null, ambient = null, rev = null;
+let audioMode = store.get('audioMode', 'hrtf');        // 'hrtf' หรือ 'stereo'
+function initAudio(){
+  if (!AC){
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = 1.0;
+    const comp = AC.createDynamicsCompressor();
+    master.connect(comp).connect(AC.destination);
+    noiseBuf = AC.createBuffer(1, AC.sampleRate, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1;
+    rev = { inp: AC.createGain(), out: AC.createGain(), conv: null, key: '' };
+    rev.out.connect(master);
+    setReverb({ len:1.0, decay:3, level:.2 });
+  }
+  if (AC.state === 'suspended') AC.resume();
+}
+/* ห้องเสียงก้อง: สร้างเสียงสะท้อนจำลองตามขนาดห้องของแต่ละโซน */
+function setReverb({ len=1.2, decay=3, level=.3 }){
+  if (!AC) return;
+  const key = len + ':' + decay;
+  if (rev.key !== key){
+    const n = Math.floor(AC.sampleRate * len), buf = AC.createBuffer(2, n, AC.sampleRate);
+    for (let c = 0; c < 2; c++){ const ch = buf.getChannelData(c); for (let i = 0; i < n; i++) ch[i] = (Math.random()*2-1) * Math.pow(1 - i/n, decay); }
+    const conv = AC.createConvolver(); conv.normalize = true; conv.buffer = buf;
+    if (rev.conv){ try { rev.inp.disconnect(rev.conv); rev.conv.disconnect(); } catch(e){} }
+    rev.inp.connect(conv).connect(rev.out); rev.conv = conv; rev.key = key;
+  }
+  rev.out.gain.setTargetAtTime(level, AC.currentTime, .3);
+}
+function makePanner(){
+  const p = AC.createPanner();
+  p.panningModel = 'HRTF'; p.distanceModel = 'linear'; p.rolloffFactor = 0; p.refDistance = 1; p.maxDistance = 10000;
+  return p;
+}
+function makeChain(){
+  const inp = AC.createGain();
+  const air = AC.createBiquadFilter(); air.type = 'lowpass'; air.Q.value = .5;
+  const back = AC.createBiquadFilter(); back.type = 'highshelf'; back.frequency.value = 2000;
+  const near = AC.createBiquadFilter(); near.type = 'lowshelf'; near.frequency.value = 220;
+  const dry = AC.createGain(), wet = AC.createGain();
+  const mode = audioMode;
+  const sp = mode === 'hrtf' ? makePanner() : AC.createStereoPanner();
+  inp.connect(air).connect(back).connect(near);
+  near.connect(dry).connect(sp).connect(master);
+  near.connect(wet).connect(rev.inp);
+  return { inp, air, back, near, dry, wet, sp, mode };
+}
+/* ค่าต่างๆ ตามมุมและระยะ */
+const behindAmt = rel => clamp((0.3 - Math.cos(rel)) / 1.3, 0, 1);          // 0 = ข้างหน้า, 0.23 = ข้างตัว, 1 = ข้างหลังตรงๆ
+const airFreq = d => 700 + 11000 * Math.exp(-d / 7);                       // ยิ่งไกล เสียงแหลมยิ่งหาย
+const wetRatio = d => .25 + 1.6 * clamp(d / 20, 0, 1);                     // ยิ่งไกล ยิ่งก้อง
+const nearBoost = d => 9 * clamp((2.5 - d) / 2.5, 0, 1);                   // ติดตัว = ทุ้มหนา
+const detuneFor = rel => audioMode === 'stereo' ? -300 * behindAmt(rel) : 0;  // โหมดสเตอริโอ: ข้างหลังเสียงต่ำลง
+function setChain(c, rel, d, gain, smooth){
+  const t = AC.currentTime, k = .05;
+  const P = (param, v) => smooth ? param.setTargetAtTime(v, t, k) : (param.value = v);
+  const b = behindAmt(rel);
+  P(c.air.frequency, airFreq(d));
+  P(c.back.gain, (c.mode === 'hrtf' ? -20 : -26) * b);
+  P(c.near.gain, nearBoost(d));
+  P(c.dry.gain, gain);
+  P(c.wet.gain, gain * wetRatio(d));
+  if (c.mode === 'hrtf'){
+    const x = Math.sin(rel), z = -Math.cos(rel);
+    if (c.sp.positionX){ P(c.sp.positionX, x); P(c.sp.positionZ, z); c.sp.positionY.value = 0; }
+    else c.sp.setPosition(x, 0, z);
+  } else P(c.sp.pan, Math.sin(rel) * .95);
+}
+function disposeChain(c, after){
+  setTimeout(() => { try { c.inp.disconnect(); c.near.disconnect(); c.dry.disconnect(); c.wet.disconnect(); c.sp.disconnect(); } catch(e){} }, after*1000);
+}
+/* เสียงสั้นๆ: rel = มุมสัมพัทธ์ (null = เสียงเมนู ไม่มีตำแหน่ง), d = ระยะ */
+function outNode(rel, d, life){
+  if (rel == null) return master;
+  if (d == null) d = 1.5;
+  const c = makeChain();
+  setChain(c, rel, d, .35 + .65*volFor(d), false);
+  disposeChain(c, life + 1.5);
+  return c.inp;
+}
+function tone({f=440,type='sine',dur=.15,vol=.3,rel=null,d=null,slide=0,att=.005,delay=0}){
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (rel != null) o.detune.value = detuneFor(rel);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, f*slide), t+dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t+att); g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g).connect(outNode(rel, d, delay+dur)); o.start(t); o.stop(t+dur+.05);
+}
+function noise({dur=.1,vol=.3,rel=null,d=null,f=1000,q=1,ft='lowpass',sweep=0,delay=0}){
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const s = AC.createBufferSource(); s.buffer = noiseBuf;
+  if (rel != null && audioMode === 'stereo') s.playbackRate.value = Math.pow(2, detuneFor(rel)/1200);
+  const fl = AC.createBiquadFilter(); fl.type = ft; fl.Q.value = q; fl.frequency.setValueAtTime(f, t);
+  if (sweep) fl.frequency.exponentialRampToValueAtTime(f*sweep, t+dur);
+  const g = AC.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  s.connect(fl).connect(g).connect(outNode(rel, d, delay+dur)); s.start(t, Math.random()*.5); s.stop(t+dur+.05);
+}
+const SFX = {
+  tick(){ tone({f:900,dur:.05,vol:.12}); },
+  select(){ tone({f:660,dur:.08,vol:.15}); tone({f:990,dur:.12,vol:.15,delay:.07}); },
+  back(){ tone({f:700,dur:.08,vol:.13}); tone({f:470,dur:.12,vol:.13,delay:.07}); },
+  error(){ tone({f:180,type:'square',dur:.18,vol:.12}); },
+  step(rel=null,vol=.13,d=null){ if (rel == null){ noise({dur:.07,vol:vol*1.3,f:350,q:.7}); noise({dur:.05,vol:vol*.6,f:160}); } else noise({dur:.07,vol:vol*1.4,rel,d,f:1600,q:.9,ft:'bandpass'}); },
+  turn(dir){ noise({dur:.12,vol:.14,rel:dir*Math.PI/2,d:.6,f:2500,ft:'highpass',sweep:.5}); tone({f:dir>0?700:560,dur:.06,vol:.08,delay:.05}); },
+  about(){ noise({dur:.25,vol:.16,f:2500,ft:'highpass',sweep:.4}); },
+  swing(rel){ noise({dur:.13,vol:.22,rel,d:.6,f:1200,q:2,ft:'bandpass',sweep:3}); },
+  kickSwing(rel){ noise({dur:.24,vol:.28,rel,d:.6,f:500,q:1.5,ft:'bandpass',sweep:4}); },
+  hit(rel){ tone({f:140,type:'square',dur:.12,vol:.28,rel,slide:.45}); noise({dur:.08,vol:.35,rel,f:2200,q:.7,ft:'bandpass'}); },
+  bigHit(rel){ tone({f:90,type:'square',dur:.2,vol:.35,rel,slide:.4}); noise({dur:.15,vol:.45,rel,f:1600,q:.6,ft:'bandpass'}); },
+  pain(rel,f){ tone({f:f*3,type:'sawtooth',dur:.14,vol:.12,rel,slide:.7}); },
+  death(rel,f,d){ tone({f:f*4,type:'sawtooth',dur:.6,vol:.2,rel,d,slide:.15}); noise({dur:.4,vol:.25,rel,d,f:300,delay:.25}); },
+  windup(rel,dur){ tone({f:260,type:'sawtooth',dur,vol:.22,rel,slide:3.2,att:.04}); noise({dur,vol:.08,rel,f:3000,q:2,ft:'bandpass',sweep:2}); },
+  alert(rel,f,d){ tone({f:f*2.5,type:'sawtooth',dur:.3,vol:.22,rel,d,slide:1.5}); noise({dur:.3,vol:.12,rel,d,f:3500,q:1.5,ft:'bandpass'}); },
+  hurt(){ tone({f:220,type:'square',dur:.25,vol:.3,slide:.3}); noise({dur:.15,vol:.4,f:1500}); vibrate([90,40,90]); },
+  dodge(){ noise({dur:.2,vol:.2,f:3000,ft:'highpass',sweep:.3}); },
+  perfect(rel){ tone({f:1320,dur:.18,vol:.18,rel}); tone({f:1980,dur:.3,vol:.15,rel,delay:.06}); vibrate(25); },
+  enemyMiss(rel){ noise({dur:.18,vol:.18,rel,f:800,q:2,ft:'bandpass',sweep:2}); },
+  wall(rel){ tone({f:75,type:'triangle',dur:.25,vol:.35,rel,d:.5}); noise({dur:.08,vol:.2,rel,d:.5,f:2000,ft:'bandpass'}); vibrate(70); },
+  inRange(){ tone({f:2600,dur:.03,vol:.1}); tone({f:3400,dur:.04,vol:.09,delay:.045}); vibrate(8); },
+  combo(){ [523,659,784,1046].forEach((f,i)=>tone({f,type:'triangle',dur:.12,vol:.18,delay:i*.05})); },
+  levelUp(){ [523,659,784,1046,1318].forEach((f,i)=>tone({f,type:'triangle',dur:.2,vol:.18,delay:i*.09})); },
+  quest(){ [392,523,659,784].forEach((f,i)=>tone({f,type:'triangle',dur:.3,vol:.18,delay:i*.12})); },
+  coin(){ tone({f:1568,dur:.07,vol:.14}); tone({f:2093,dur:.14,vol:.14,delay:.06}); },
+  pickup(){ [880,1175,1568].forEach((f,i)=>tone({f,dur:.1,vol:.15,delay:i*.05})); },
+  drink(){ for (let i=0;i<3;i++) noise({dur:.08,vol:.16,f:600,q:4,ft:'bandpass',delay:i*.12}); tone({f:660,dur:.4,vol:.12,slide:1.5,delay:.4}); },
+  equip(){ noise({dur:.1,vol:.2,f:4000,ft:'highpass'}); tone({f:300,type:'square',dur:.08,vol:.1,delay:.08}); },
+  portal(){ tone({f:220,dur:.9,vol:.2,slide:4,att:.1}); noise({dur:.9,vol:.12,f:500,ft:'bandpass',sweep:6}); },
+  beacon(rel,ahead,d){ tone({f:ahead?1100:620,dur:.11,vol:.2,rel,d}); noise({dur:.05,vol:.1,rel,d,f:4000,q:2,ft:'bandpass'}); },
+  scanPing(rel,vol,delay,d){ tone({f:1500,dur:.09,vol:.2*vol+.06,rel,d,delay}); noise({dur:.05,vol:.08,rel,d,f:5000,q:2,ft:'bandpass',delay}); },
+  heart(){ tone({f:55,dur:.12,vol:.4}); tone({f:50,dur:.12,vol:.3,delay:.16}); },
+  faint(){ [392,330,262,196].forEach((f,i)=>tone({f,type:'triangle',dur:.4,vol:.2,delay:i*.22})); },
+  victory(){ [523,659,784,1046,784,1046].forEach((f,i)=>tone({f,type:'triangle',dur:.25,vol:.2,delay:i*.13})); }
+};
+/* ============ เสียงคนสังเคราะห์ (formant) ============
+   สร้างเสียงร้อง ฮึ! ฮ่า! เฮ้ย! จากการกรองเสียงให้มีย่านความถี่เหมือนสระของคน
+   ยังไม่ใช่เสียงอัดจริง แต่ฟังออกว่าเป็น "คนร้อง" และบอกท่าได้ */
+const VOWELS = { a:[800,1150,2900], o:[450,800,2830], e:[500,1750,2600], u:[350,650,2500], i:[300,2200,3000] };
+function vocal({rel=null, d=null, vowel='a', to=null, f0=130, f1=null, dur=.3, vol=.25, breath=.25, delay=0, rough=0}){
+  if (!AC) return;
+  const t = AC.currentTime + delay;
+  const out = outNode(rel, d, delay + dur);
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .025);
+  g.gain.setValueAtTime(vol, t + dur*.55); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  g.connect(out);
+  const o = AC.createOscillator(); o.type = 'sawtooth';
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1 || f0*.8, t + dur);
+  if (rel != null) o.detune.value = detuneFor(rel);
+  const vib = AC.createOscillator(); vib.frequency.value = rough ? 31 : 5.5;
+  const vg = AC.createGain(); vg.gain.value = rough ? f0*.12 : f0*.02; vib.connect(vg).connect(o.frequency);
+  const src = AC.createGain(); o.connect(src);
+  const ns = AC.createBufferSource(); ns.buffer = noiseBuf;
+  const ng = AC.createGain(); ng.gain.setValueAtTime(breath*2.5, t); ng.gain.exponentialRampToValueAtTime(Math.max(.001, breath*.5), t + Math.min(.09, dur*.4));
+  ns.connect(ng).connect(src);                                   // เสียง "ฮ" ลมหายใจช่วงต้น
+  const F = VOWELS[vowel], F2 = VOWELS[to || vowel], amp = [1, .6, .35];
+  F.forEach((fr, i) => {
+    const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = i ? 9 : 6;
+    bp.frequency.setValueAtTime(fr, t); bp.frequency.linearRampToValueAtTime(F2[i], t + dur*.8);
+    const a = AC.createGain(); a.gain.value = amp[i] * 3;
+    src.connect(bp).connect(a).connect(g);
+  });
+  o.start(t); vib.start(t); ns.start(t, Math.random()*.5);
+  o.stop(t+dur+.05); vib.stop(t+dur+.05); ns.stop(t+dur+.05);
+}
+/* เสียงร้องของศัตรูแต่ละท่า (vp = ระดับเสียง: ตัวเล็กแหลม ตัวใหญ่ทุ้ม) */
+const SHOUT = {
+  jab:   (vp, rel, d) => vocal({ rel, d, vowel:'u', f0:150*vp, f1:115*vp, dur:.18, vol:.3, breath:.4 }),
+  sweep: (vp, rel, d) => { vocal({ rel, d, vowel:'u', f0:140*vp, dur:.12, vol:.22, breath:.35 }); vocal({ rel, d, vowel:'a', f0:175*vp, f1:105*vp, dur:.6, vol:.3, breath:.25, delay:.15 }); },
+  lunge: (vp, rel, d) => vocal({ rel, d, vowel:'e', to:'i', f0:150*vp, f1:240*vp, dur:.72, vol:.34, breath:.3 }),
+  heavy: (vp, rel, d) => vocal({ rel, d, vowel:'o', to:'a', f0:95*vp, f1:72*vp, dur:1.1, vol:.36, breath:.4, rough:1 }),
+  guard: (vp, rel, d) => vocal({ rel, d, vowel:'u', f0:115*vp, f1:108*vp, dur:.4, vol:.16, breath:.08 }),
+  pain:  (vp, rel, d) => vocal({ rel, d, vowel:'a', f0:230*vp, f1:165*vp, dur:.14, vol:.24, breath:.45 }),
+  death: (vp, rel, d) => vocal({ rel, d, vowel:'a', to:'o', f0:210*vp, f1:75*vp, dur:.85, vol:.3, breath:.3 }),
+  taunt: (vp, rel, d) => vocal({ rel, d, vowel:'e', f0:165*vp, f1:130*vp, dur:.32, vol:.28, breath:.45 }),
+  shoot: (vp, rel, d) => vocal({ rel, d, vowel:'e', f0:150*vp, f1:130*vp, dur:.3, vol:.26, breath:.45 })
+};
+const ME = {   // เสียงของผู้เล่นเอง (ตรงกลาง)
+  kiai(){ vocal({ vowel:'a', f0:185, f1:140, dur:.16, vol:.12, breath:.5 }); },
+  hurt(){ vocal({ vowel:'u', f0:175, f1:120, dur:.22, vol:.2, breath:.4 }); },
+  tired(){ noise({ dur:.5, vol:.09, f:1200, q:.7, ft:'bandpass' }); noise({ dur:.45, vol:.07, f:900, q:.7, ft:'bandpass', delay:.6 }); }
+};
+/* เสียงประกอบท่าโจมตี */
+const ATKSFX = {
+  shoot(rel, wind){ tone({ f:2400, type:'square', dur:.02, vol:.14, rel }); tone({ f:1800, type:'square', dur:.02, vol:.14, rel, delay:Math.min(.3, wind*.4) }); },
+  jab(rel, wind){ tone({ f:400, type:'sawtooth', dur:wind, vol:.14, rel, slide:2.6, att:.04 }); noise({ dur:wind, vol:.07, rel, f:3200, q:2, ft:'bandpass', sweep:1.8 }); },
+  sweep(rel, wind){ tone({ f:90, type:'triangle', dur:wind, vol:.2, rel, slide:1.8, att:.1 }); },
+  sweepSwing(rel){ [-0.7, 0, 0.7].forEach((o, i) => noise({ dur:.16, vol:.24, rel: rel + o, d:1.4, f:650, q:1.2, ft:'bandpass', sweep:2, delay:i*.07 })); },
+  lunge(rel, wind, d){ for (let i = 0; i < 4; i++) noise({ dur:.06, vol:.2, rel, d, f:1600, q:.9, ft:'bandpass', delay: wind*(1 - Math.pow(.62, i+1)) }); },
+  heavy(rel, wind){ tone({ f:48, type:'sawtooth', dur:wind, vol:.28, rel, slide:.7, att:.2 }); noise({ dur:wind, vol:.1, rel, f:200, q:1 }); },
+  slam(rel){ tone({ f:60, type:'sine', dur:.5, vol:.5, rel, slide:.5 }); noise({ dur:.3, vol:.4, rel, f:400 }); vibrate(60); },
+  block(rel){ tone({ f:320, type:'square', dur:.07, vol:.2, rel, slide:.9 }); noise({ dur:.06, vol:.3, rel, f:2500, q:3, ft:'bandpass' }); },
+  guardBreak(rel){ noise({ dur:.25, vol:.4, rel, f:3500, ft:'highpass', sweep:.3 }); tone({ f:500, type:'square', dur:.2, vol:.2, rel, slide:.3 }); },
+  armor(rel){ tone({ f:180, type:'triangle', dur:.15, vol:.25, rel }); },
+  dash(rel, d){ noise({ dur:.35, vol:.3, rel, d, f:900, q:.8, ft:'bandpass', sweep:2.5 }); }
+};
+function startAmbient(){
+  if (!AC || ambient) return;
+  const s = AC.createBufferSource(); s.buffer = noiseBuf; s.loop = true;
+  const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 260;
+  const g = AC.createGain(); g.gain.value = .03;
+  s.connect(f).connect(g).connect(master); s.start();
+  ambient = {f, g};
+}
+function setAmbient({ft='lowpass', f=260, g=.03, q=.7}){
+  if (!ambient) return;
+  const t = AC.currentTime;
+  ambient.f.type = ft; ambient.f.frequency.setTargetAtTime(f, t, .3); ambient.f.Q.value = q;
+  ambient.g.gain.setTargetAtTime(g, t, .4);
+}
+/* เสียงต่อเนื่องที่มีตำแหน่ง (ศัตรู, NPC, ประตู, ของ, กำแพง)
+   rasp = เสียงลมหายใจย่านสูง ช่วยให้หูแยก หน้า/หลัง ได้ (เสียงต่ำล้วนแยกทิศยาก) */
+function loopVoice({freq, type='sawtooth', lfo=5, lfoDepth=.5, filt=6, rasp=0, raspF=3000}){
+  const o = AC.createOscillator(); o.type = type; o.frequency.value = freq;
+  const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq*filt; f.Q.value = 3;
+  const am = AC.createGain(); am.gain.value = 1 - lfoDepth;
+  const l = AC.createOscillator(); l.frequency.value = lfo;
+  const lg = AC.createGain(); lg.gain.value = lfoDepth; l.connect(lg).connect(am.gain);
+  o.connect(f).connect(am);
+  let ns = null;
+  if (rasp){
+    ns = AC.createBufferSource(); ns.buffer = noiseBuf; ns.loop = true;
+    const nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = raspF; nf.Q.value = 1.2;
+    const ng = AC.createGain(); ng.gain.value = rasp;
+    ns.connect(nf).connect(ng).connect(am); ns.start(0, Math.random()*.9);
+  }
+  const c = makeChain();
+  am.connect(c.inp);
+  setChain(c, 0, 5, 0, false);
+  o.start(); l.start();
+  return { o, l, ns, c };
+}
+function updateVoice(v, rel, gain, d){
+  setChain(v.c, rel, d, gain, true);
+  if (v.c.mode === 'stereo') v.o.detune.setTargetAtTime(detuneFor(rel), AC.currentTime, .05);
+}
+function silence(v){ if (!v) return; const t = AC.currentTime; v.c.dry.gain.setTargetAtTime(0, t, .05); v.c.wet.gain.setTargetAtTime(0, t, .05); }
+function stopVoice(v){
+  if (!v) return;
+  try { silence(v); const t = AC.currentTime + .3; v.o.stop(t); v.l.stop(t); if (v.ns) v.ns.stop(t); } catch(e){}
+  disposeChain(v.c, .6);
+}
+function volFor(d){ return Math.pow(Math.max(0, 1 - d/28), 1.6); }
+
+/* ============ ข้อมูลเกม ============ */
+const TYPES = {
+  thug:  {name:'นักเลง',       hp:44,  evade:.55,  speed:1.6, dmg:10, cool:[1.4,2.6], freq:95, lfo:5, xp:10, gold:[3,8],   vp:1.0,  atks:['jab','jab','sweep'],            guard:.25},
+  runner:{name:'นักเลงตัวเล็ก', hp:28,  evade:.75,  speed:2.8, dmg:7,  cool:[1.0,2.0], freq:170,lfo:9, xp:8,  gold:[2,6],   vp:1.35, atks:['jab','lunge','lunge'],          guard:0},
+  brute: {name:'ยักษ์',         hp:110, evade:.2,   speed:1.1, dmg:20, cool:[2.0,3.2], freq:58, lfo:3, xp:25, gold:[10,20], vp:.72,  atks:['heavy','sweep','heavy'],        guard:.35},
+  guard: {name:'ยาม',          hp:70,  evade:.35,  speed:1.5, dmg:12, cool:[1.4,2.4], freq:78, lfo:4, xp:18, gold:[6,14],  vp:.8,  atks:['jab','sweep','heavy'],          guard:.4},
+  knife: {name:'นักเลงถือมีด',  hp:40,  evade:.5,  speed:1.9, dmg:15, cool:[1.0,2.0], freq:120,lfo:6, xp:16, gold:[5,12],  vp:1.0,  atks:['jab','jab','lunge'],            guard:.15},
+  gun:   {name:'นักเลงถือปืน',  hp:34,  evade:.4,  speed:1.4, dmg:16, cool:[1.8,3.0], freq:140,lfo:4, xp:20, gold:[8,16],  vp:.9,   atks:['shoot'],                        guard:0},
+  cop:   {name:'ตำรวจ',        hp:60,  evade:.4,  speed:2.0, dmg:11, cool:[1.2,2.2], freq:105,lfo:4, xp:12, gold:[4,10],  vp:.85, atks:['jab','jab','sweep'],            guard:.3},
+  copg:  {name:'ตำรวจถือปืน',   hp:50,  evade:.35, speed:1.6, dmg:14, cool:[1.6,2.6], freq:125,lfo:4, xp:18, gold:[6,14],  vp:.9,  atks:['shoot','jab'],                  guard:.1},
+  boss:  {name:'หัวหน้าแก๊ง',   hp:300, evade:.6,  speed:1.6, dmg:17, cool:[1.0,2.0], freq:46, lfo:4, xp:120,gold:[80,120],vp:.62,  atks:['jab','sweep','lunge','heavy'], guard:.3}
+};
+Object.values(TYPES).forEach(t => t.speed *= .7);
+/* ท่าโจมตีของศัตรู: แต่ละท่ามีเสียงร้องและวิธีรับมือต่างกัน
+   jab   หมัดตรง  — เร็ว, หลบทางไหนก็ได้ หรือเตะขัดจังหวะ
+   sweep เตะกวาด  — กว้าง, ต้องหลบถอยหลัง (หลบด้านข้างไม่พ้น)
+   lunge พุ่งชน   — พุ่งมาจากไกล, ต้องหลบด้านข้าง (ถอยหลังไม่พ้น)
+   heavy ทุบหนัก  — ช้ามาก แรงมาก ขัดจังหวะไม่ได้ ต้องหลบอย่างเดียว */
+const ATK = {
+  jab:   { wind:.55, reach:1.9, dmg:1.0, name:'หมัดตรง',  how:'หลบทางไหนก็ได้ หรือเตะขัดจังหวะ' },
+  sweep: { wind:.85, reach:2.5, dmg:1.25,name:'เตะกวาด',  how:'ขัดจังหวะไม่ได้ ต้องปัดหลบถอยหลังเท่านั้น', armor:true },
+  lunge: { wind:.75, reach:0,   dmg:1.4, name:'พุ่งชน',   how:'ปัดหลบไปด้านข้างเท่านั้น' },
+  heavy: { wind:1.25,reach:2.5, dmg:1.8, name:'ทุบหนัก',  how:'ขัดจังหวะไม่ได้ ต้องหลบอย่างเดียว', armor:true },
+  shoot: { wind:.9, reach:99, dmg:1.1, name:'ยิงปืน', how:'ได้ยินเสียงแกร๊กขึ้นลำ แล้วปัดหลบด้านข้างก่อนยิง' }
+};
+const ITEMS = {
+  potion:   { name:'ยาฟื้นพลัง',    heal:40,  price:15 },
+  bigPotion:{ name:'ยาฟื้นพลังใหญ่', heal:120, price:40 }
+};
+const GEAR = {
+  fist:   { name:'มือเปล่า',      slot:'weapon', atk:0, price:0 },
+  knuckle:{ name:'สนับมือเหล็ก',  slot:'weapon', atk:4, price:60 },
+  baton:  { name:'กระบองไม้',     slot:'weapon', atk:9, price:160 },
+  shirt:  { name:'เสื้อธรรมดา',   slot:'armor',  def:0, price:0 },
+  leather:{ name:'เสื้อหนัง',     slot:'armor',  def:3, price:50 },
+  vest:   { name:'เสื้อเกราะ',    slot:'armor',  def:7, price:170 },
+  gbaton: { name:'กระบองยาม',     slot:'weapon', atk:11, price:0 },
+  knife:  { name:'มีด',           slot:'weapon', atk:8,  price:0 },
+  pistol: { name:'ปืนพก',         slot:'weapon', atk:0,  price:0 }
+};
+const QUESTS = [
+  { text:'ออกประตูทางใต้ของเมืองไปที่ทุ่งร้าง แล้วล้มนักเลง 3 ตัว', type:'thug',   n:3, gold:30,  xp:30 },
+  { text:'ล้มนักเลงตัวเล็ก 4 ตัว ที่ทุ่งร้าง', type:'runner', n:4, gold:40,  xp:40, items:{potion:2} },
+  { text:'ไปโกดังร้าง ทางตะวันออกของทุ่งร้าง แล้วล้มยักษ์ 2 ตัว', type:'brute', n:2, gold:100, xp:80 },
+  { text:'ไปลานหัวหน้าแก๊ง ทางใต้ของโกดังร้าง แล้วล้มหัวหน้าแก๊ง', type:'boss', n:1, gold:300, xp:200 }
+];
+/* แผนที่ (y มากขึ้น = ไปทางเหนือ) */
+const ZONES = {
+  city: { name:'เมืองมืด', size:180, safe:false, roads:true, peds:10, amb:{ ft:'lowpass', f:380, g:.04, q:.6 }, rev:{ len:1.3, decay:3, level:.3 },
+    intro:'เมืองใหญ่. ถนนสามสายแนวเหนือใต้ สามสายแนวตะวันออกตะวันตก ตึกอยู่สองข้างทาง. มีคนเดินบนทางเท้า.', gates:[] },
+  town: { name:'เมืองเริ่มต้น', size:30, safe:true,
+    amb:{ ft:'bandpass', f:450, g:.028, q:.6 }, rev:{ len:1.4, decay:3, level:.35 },
+    intro:'เขตปลอดภัย. มีร้านค้า หมอยา และครูมวย.',
+    npcs:[
+      { id:'shop',   name:'ร้านค้า', x:7,  y:20, snd:{freq:880, type:'triangle', lfo:1.5, lfoDepth:.85, filt:4} },
+      { id:'healer', name:'หมอยา',  x:23, y:20, snd:{freq:528, type:'sine',     lfo:.8,  lfoDepth:.6,  filt:4} },
+      { id:'master', name:'ครูมวย', x:15, y:25, snd:{freq:196, type:'sawtooth', lfo:2.5, lfoDepth:.5,  filt:3} }
+    ],
+    gates:[ { to:'field', x:15, y:.5, name:'ประตูไปทุ่งร้าง' } ],
+    start:{ x:15, y:15 } },
+  field: { name:'ทุ่งร้าง', size:40, amb:{ ft:'highpass', f:1800, g:.01, q:.5 }, rev:{ len:.7, decay:4, level:.18 },
+    intro:'ระวังนักเลง.',
+    spawn:{ types:['thug','thug','runner','runner'], max:4, mult:1 },
+    gates:[ { to:'town', x:20, y:39.5, name:'ประตูกลับเมือง' }, { to:'warehouse', x:39.5, y:20, name:'ทางไปโกดังร้าง' } ] },
+  warehouse: { name:'โกดังร้าง', size:40, amb:{ ft:'lowpass', f:180, g:.03, q:2 }, rev:{ len:2.8, decay:2, level:.55 },
+    intro:'ที่นี่อันตรายกว่า มียักษ์.',
+    spawn:{ types:['thug','runner','brute','brute'], max:5, mult:1.35 },
+    gates:[ { to:'field', x:.5, y:20, name:'ทางกลับทุ่งร้าง' }, { to:'arena', x:20, y:.5, name:'ประตูลานหัวหน้าแก๊ง' } ] },
+  arena: { name:'ลานหัวหน้าแก๊ง', size:24, boss:true, amb:{ ft:'bandpass', f:300, g:.035, q:1 }, rev:{ len:1.8, decay:2.5, level:.42 },
+    intro:'',
+    gates:[ { to:'warehouse', x:12, y:23.5, name:'ทางกลับโกดังร้าง' } ] }
+};
+
+/* ============ เมืองใหญ่: ถนน ทางเท้า ตึก คนเดินถนน ============
+   ถนนกว้าง 6 ช่อง (ครึ่งละ 3) · ทางเท้าต่อออกไปอีก 3 ช่อง · ถัดจากนั้นคือตึก (ตัน เดินทะลุไม่ได้)
+   ใกล้ตึก (ไม่เกิน 3 ช่อง) จะได้ยินเสียงฮัมด้านที่ตึกอยู่ — ใช้ระบบเสียงกำแพงเดิม */
+const CS = 180, ROADS = [40, 90, 140], RW = 5, SW = 8, LN = RW/2, PL = (RW + SW)/2;   // ถนนกว้าง 10 (เลนละ 5) · ทางเท้ากว้าง 3 · เมืองกว้าง 180
+const HNAME = { 40:'ถนนสุขุม', 90:'ถนนราชดำเนิน', 140:'ถนนพหลโยธิน' };      // แนวตะวันออก-ตะวันตก
+const VNAME = { 40:'ถนนเจริญกรุง', 90:'ถนนสีลม', 140:'ถนนวิภาวดี' };          // แนวเหนือ-ใต้
+const nearRoad = v => ROADS.reduce((b, r) => Math.abs(v - r) < Math.abs(v - b) ? r : b, ROADS[0]);
+const inBlock = (x, y) => Math.abs(x - nearRoad(x)) > SW && Math.abs(y - nearRoad(y)) > SW;
+function cityInfo(x, y){
+  const rx = nearRoad(x), ry = nearRoad(y), dx = x - rx, dy = y - ry, onV = Math.abs(dx) < RW, onH = Math.abs(dy) < RW;
+  if (onV && onH) return { kind:'x', key:'x'+rx+ry, text:`สี่แยก ${HNAME[ry]} ตัด${VNAME[rx]}` };
+  if (onH) return { kind:'road', key:'h'+ry, text:`ลงถนน ${HNAME[ry]}` };
+  if (onV) return { kind:'road', key:'v'+rx, text:`ลงถนน ${VNAME[rx]}` };
+  const sH = Math.abs(dy) < SW, sV = Math.abs(dx) < SW;
+  if (sH && sV) return { kind:'side', key:'c'+rx+ry, text:`มุมทางเท้า ใกล้สี่แยก ${HNAME[ry]} ตัด${VNAME[rx]}` };
+  if (sH) return { kind:'side', key:'sh'+ry+(dy > 0), text:`ทางเท้า ${HNAME[ry]} ฝั่ง${dy > 0 ? 'เหนือ' : 'ใต้'}` };
+  if (sV) return { kind:'side', key:'sv'+rx+(dx > 0), text:`ทางเท้า ${VNAME[rx]} ฝั่ง${dx > 0 ? 'ตะวันออก' : 'ตะวันตก'}` };
+  return { kind:'b', key:'b', text:'ตึก' };
+}
+function walls(){
+  const w = wallsRaw(); if (!Z().roads) return w;
+  const bd = a => { for (let t = .5; t <= 3.2; t += .35) if (inBlock(G.x + Math.sin(a)*t, G.y + Math.cos(a)*t)) return t; return 99; };
+  return w.map(o => ({ ...o, d: Math.min(o.d, bd(o.ang)) }));
+}
+function cityStep(){
+  if (!Z().roads) return SFX.step(null, .34);
+  const k = cityInfo(G.x, G.y).kind;
+  if (k === 'x' || k === 'road'){ noise({ dur:.09, vol:.42, f:190, q:.6 }); noise({ dur:.03, vol:.07, f:3500, ft:'highpass' }); }   // ถนน: ทุ้มทึบ
+  else { noise({ dur:.05, vol:.34, f:1300, q:1.1, ft:'bandpass' }); noise({ dur:.06, vol:.2, f:300, q:.7 }); }                     // ทางเท้า: แหลมแห้ง
+}
+function citySense(){
+  const ci = cityInfo(G.x, G.y);
+  if (ci.key === G.ckey) return;
+  const first = G.ckey === undefined; G.ckey = ci.key;
+  if (!first) say(ci.kind === 'side' && ci.key[0] === 's' ? 'ขึ้นทางเท้า. ' + ci.text : ci.text, ci.kind === 'x' ? 'normal' : 'low');
+}
+/* เส้นทางนำทางตามถนน: ไม่ใช่เส้นตรง (เพราะมีตึกขวาง) — เดินตามถนนไปแถวเดียวกับเป้าหมายก่อน แล้วเลี้ยว */
+function guidePoint(t){
+  const rx = nearRoad(G.x), ry = nearRoad(G.y), inV = Math.abs(G.x - rx) < SW, inH = Math.abs(G.y - ry) < SW;
+  if (inV && inH) return (rx === t.x || ry === t.y) ? t : { x: t.x, y: ry };
+  if (inV) return rx === t.x ? t : { x: rx, y: t.y };
+  if (inH) return ry === t.y ? t : { x: t.x, y: ry };
+  return t;
+}
+/* b = นิสัยตอนโดนทำร้าย: timid วิ่งหนีและร้อง (เหนียวน้อย) · thug สู้กลับแบบนักเลง · guard สู้กลับ ทนกว่า ตีแรงกว่า */
+const PED_KINDS = [ { n:'ลุง', vp:.8, s:1.0, b:'timid' }, { n:'ป้า', vp:1.15, s:1.0, b:'timid' }, { n:'หนุ่มห้าว', vp:.95, s:1.8, b:'thug' },
+  { n:'นักท่องเที่ยว', vp:1.05, s:1.2, b:'timid', rich:1 }, { n:'พนักงานออฟฟิศ', vp:1.3, s:1.5, b:'timid' }, { n:'ยาม', vp:.7, s:1.2, b:'guard' },
+  { n:'นักเลงถือมีด', vp:.9, s:1.7, b:'knife' }, { n:'นักเลงถือปืน', vp:.85, s:1.4, b:'gun' } ];
+const PED_LINES = [ 'สวัสดีครับ วันนี้อากาศดีนะ', 'เดินชิดทางเท้าไว้ จะได้ไม่หลงลงถนน', 'ถนนสีลมอยู่ตรงกลางเมือง ไปทางตะวันออกจากถนนเจริญกรุง',
+  'ฉันกำลังรีบไปทำงาน ขอตัวก่อนนะ', 'เมืองนี้มีถนนแนวเหนือใต้สามสาย แนวตะวันออกตะวันตกอีกสามสาย', 'ได้ยินเสียงฮัมข้างตัวไหม นั่นคือตึก แปลว่ายังอยู่บนทางเท้า',
+  'ได้ยินว่าเร็วๆ นี้จะมีร้านค้าเปิดใหม่ในเมืองนะ',
+  'ที่สวนสาธารณะมีลุงคนหนึ่งนั่งฮัมเพลงอยู่ทุกวัน ใครผ่านไปก็ชวนคุย', 'โรงพยาบาลมีลิฟต์ แต่ขึ้นได้เฉพาะคนมีบัตรผู้เยี่ยมไข้นะ' ];
+function placePed(p){ if (p.axis === 'h'){ p.x = p.along; p.y = p.cross; } else { p.x = p.cross; p.y = p.along; } }
+function lite(){ return !!store.get('lite', false); }
+function trimLite(){
+  let pe = 0, ca = 0;
+  G.objs = G.objs.filter(o => { if (o.kind === 'ped' && ++pe > 6){ stopVoice(o.v); return false; } if (o.kind === 'veh' && o.ai && ++ca > 3){ stopVoice(o.v); return false; } return true; });
+}
+function perfCheck(){                                                  // เครื่องช้า: เฟรมเกิน ~28 มิลลิวินาที เปิดโหมดประหยัดเสียงให้เอง
+  const t = performance.now();
+  if (G.pl){ const d = t - G.pl; if (d < 500){ G.ps = (G.ps || 0) + d; G.pn = (G.pn || 0) + 1; } }
+  G.pl = t;
+  if (G.pn === 400 && !G.pdone){ G.pdone = true; if (!lite() && G.ps/G.pn > 28){ store.set('lite', true); trimLite(); say('เครื่องดูทำงานหนัก เปิดโหมดประหยัดเสียงให้อัตโนมัติ ปิดได้ในเมนู', 'urgent'); } }
+}
+function makePeds(n){
+  if (lite()) n = Math.min(n, 6);
+  for (let i = 0; i < n; i++){
+    const K = i >= 8 ? PED_KINDS[6 + (i - 8) % 2] : PED_KINDS[i % 6], c = ROADS[Math.floor(Math.random()*3)], lane = c + (Math.random() < .5 ? -PL : PL);
+    const p = { kind:'ped', name:K.n, K, axis: Math.random() < .5 ? 'h' : 'v', lane, cross:lane, along:0, dir: Math.random() < .5 ? -1 : 1, lastC:null, stepAcc:0, chatT:rnd(3,12),
+      v: null, vs:{ freq:140*K.vp*rnd(.9,1.1), type:'triangle', lfo:2.2, lfoDepth:.6, filt:3, rasp:.25, raspF:2200 } };
+    do { p.along = rnd(5, CS - 5); placePed(p); } while (Math.hypot(p.x - G.x, p.y - G.y) < 10);
+    G.objs.push(p);
+  }
+}
+function stepPeds(dt){
+  for (const p of G.objs){
+    if (p.kind !== 'ped') continue;
+    p.flee = Math.max(0, (p.flee || 0) - dt); p.along += p.dir * p.K.s * (p.flee > 0 ? 2.6 : 1) * dt; p.cross += (p.lane - p.cross) * Math.min(1, dt*1.5);
+    if (p.along < 3 || p.along > CS - 3) p.dir = -p.dir;
+    const c = nearRoad(p.along);
+    if (Math.abs(p.along - c) > SW + 1) p.lastC = null;
+    else if (p.lastC !== c && Math.abs(p.along - c) < SW - 1){          // ถึงหัวมุม: บางครั้งเลี้ยวเข้าถนนอีกสาย
+      p.lastC = c;
+      if (Math.random() < .4){
+        const a = p.along; p.axis = p.axis === 'h' ? 'v' : 'h'; p.along = p.cross; p.cross = a;
+        p.lane = c + (Math.random() < .5 ? -PL : PL); p.dir = Math.random() < .5 ? -1 : 1; p.lastC = nearRoad(p.along);
+      }
+    }
+    placePed(p);
+    const r = relOf(p.x, p.y), RV = lite() ? 28 : 38;
+    if (!p.v && p.vs && r.d < RV) p.v = loopVoice(p.vs); else if (p.v && p.vs && r.d > RV + 10){ stopVoice(p.v); p.v = null; }
+    if (p.flee > 0){ p.scT = (p.scT ?? rnd(.1, .8)) - dt; if (p.scT <= 0){ p.scT = rnd(1.3, 2.6); if (r.d < 32) CRY.scream(p.K.vp, r.rel, r.d); } }
+    p.stepAcc += p.K.s * dt;
+    if (p.stepAcc > .9 && r.d < (lite() ? 10 : 16)){ p.stepAcc = 0; SFX.step(r.rel, .22*volFor(r.d) + .01, r.d); }
+    p.chatT -= dt;
+    if (p.chatT <= 0){ p.chatT = rnd(7, 16); if (r.d < 22) vocal({ rel:r.rel, d:r.d, vowel:['a','o','e','u'][Math.floor(Math.random()*4)], f0:130*p.K.vp, f1:105*p.K.vp, dur:.35, vol:.18, breath:.3 }); }
+  }
+}
+function talkPed(p){
+  SFX.select(); vocal({ vowel:'e', f0:140*p.K.vp, f1:120*p.K.vp, dur:.3, vol:.16, breath:.3 });
+  say(`${p.name}: ${PED_LINES[Math.floor(Math.random()*PED_LINES.length)]}`, 'urgent');
+}
+
+/* ============ ยานพาหนะ: มอเตอร์ไซค์ รถเก๋ง รถกระบะ ============
+   เสียงเครื่องยนต์สังเคราะห์ตามหลักจริง: ความถี่จังหวะจุดระเบิด = (รอบ/60) × (สูบ/2) ของเครื่อง 4 จังหวะ
+   คลื่นฟันเลื่อยที่ความถี่นั้น + คลื่นสี่เหลี่ยม (ความหยาบ) → ตัวบิดเบือน (ไอเสีย) → โลว์พาสที่เปิดตามรอบและคันเร่ง
+   + นอยส์ (ลมดูด/ลมปะทะ/ยาง) + สั่นเล็กน้อยตอนเดินเบา · รถเก๋ง/กระบะมีเกียร์ รอบตกทุกครั้งที่เปลี่ยน · สกู๊ตเตอร์เป็น CVT รอบพุ่งแล้วคงที่
+   · กระบะดีเซลรอบต่ำ กระด้าง · มอเตอร์ไซค์สูบเดียว จังหวะระเบิดห่าง ได้ยินเป็นจังหวะตึ้บๆ ตอนเดินเบา */
+const VSPEC = {
+  sedan:  { name:'รถเก๋ง',        cyl:4, idle:850,  red:6500, wave:'sawtooth', sub:.35, m2:.5, lp0:350, lpk:.55, lpt:900,  nf:500,  ng:.22, vmax:22, acc:8, tops:[5,9.5,14,18.5,23] },
+  pickup: { name:'รถกระบะดีเซล',  cyl:4, idle:750,  red:4200, wave:'sawtooth', sub:.65, m2:.5, lp0:300, lpk:.5,  lpt:500,  nf:1800, ng:.5,  vmax:18, acc:6, tops:[4.5,8,12,15.5,19] },
+  moto:   { name:'มอเตอร์ไซค์',   cyl:1, idle:1500, red:8500, wave:'sawtooth', sub:.3,  m2:2,  lp0:700, lpk:.7,  lpt:1500, nf:2600, ng:.3,  vmax:26, acc:11, cvt:true, tops:[26] }
+};
+let SHAPE = null;
+function mkEngine(S){
+  if (!SHAPE){ SHAPE = new Float32Array(256); for (let i = 0; i < 256; i++) SHAPE[i] = Math.tanh((i/127.5 - 1)*2.2); }
+  const o = AC.createOscillator(), o2 = AC.createOscillator(), l = AC.createOscillator(), ns = AC.createBufferSource();
+  o.type = S.wave; o2.type = 'square'; o.frequency.value = o2.frequency.value = S.idle/60*S.cyl/2; l.frequency.value = rnd(9, 13);
+  const g2 = AC.createGain(); g2.gain.value = S.sub;
+  const shp = AC.createWaveShaper(); shp.curve = SHAPE;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 2.5; lp.frequency.value = 800;
+  const lg = AC.createGain(); lg.gain.value = 14; l.connect(lg); lg.connect(o.detune); lg.connect(o2.detune);
+  ns.buffer = noiseBuf; ns.loop = true;
+  const nf = AC.createBiquadFilter(); nf.type = 'bandpass'; nf.frequency.value = S.nf; nf.Q.value = .9;
+  const ng = AC.createGain(); ng.gain.value = .01;
+  const am = AC.createGain();
+  o.connect(shp); o2.connect(g2); g2.connect(shp); shp.connect(lp); lp.connect(am); ns.connect(nf); nf.connect(ng); ng.connect(am);
+  const c = makeChain(); am.connect(c.inp); setChain(c, 0, 5, 0, false);
+  o.start(); o2.start(); l.start(); ns.start(0, Math.random()*.9);
+  const stop = o.stop.bind(o); o.stop = t => { stop(t); try { o2.stop(t); } catch(e){} };
+  return { o, o2, l, ns, c, lp, nf, ng, S };
+}
+function setEngine(v, rpm, thr, sp, dop){
+  const S = v.S, f = rpm/60*S.cyl/2*dop, t = AC.currentTime, rf = rpm/S.red;
+  v.o.frequency.setTargetAtTime(f, t, .03); v.o2.frequency.setTargetAtTime(f*S.m2, t, .03);
+  v.lp.frequency.setTargetAtTime(S.lp0 + rpm*S.lpk + thr*S.lpt, t, .05);
+  v.nf.frequency.setTargetAtTime(S.nf + rpm*.15 + Math.abs(sp)*40, t, .08);
+  v.ng.gain.setTargetAtTime(S.ng*(.25 + .75*thr)*(rf + .2) + .05*Math.min(1, Math.abs(sp)/S.vmax), t, .08);
+}
+function engRpm(c, thr, dt){
+  const S = c.S, sp = Math.abs(c.sp);
+  c.cut = Math.max(0, (c.cut || 0) - dt);
+  if (c.ign < 1){ c.rpm += (S.idle*(.5 + .5*c.ign) - c.rpm)*Math.min(1, dt*4); return c.rpm; }
+  let tgt;
+  if (S.cvt) tgt = S.idle + (S.red - S.idle)*Math.min(1, .25*thr + Math.pow(sp/S.vmax, .4)*.8);
+  else {
+    let g = c.gear || 0;
+    if (g < S.tops.length - 1 && sp > S.tops[g]*.92) g++; else if (g > 0 && sp < S.tops[g-1]*.7) g--;
+    if (g !== (c.gear || 0)){ if (g > (c.gear || 0)) c.cut = .14; c.gear = g; }
+    tgt = S.idle + sp/S.tops[g]*(S.red*.88 - S.idle);
+    if (g === 0) tgt = Math.max(tgt, S.idle + 1100*thr);
+  }
+  c.rpm += (tgt - c.rpm)*Math.min(1, dt*(S.cvt ? 5 : 7));
+  return c.rpm;
+}
+const laneOf = (ax, dir, c) => ax === 'v' ? c - LN*dir : c + LN*dir;       // ขับชิดซ้าย
+const onRoadAt = (x, y) => Math.abs(x - nearRoad(x)) < RW || Math.abs(y - nearRoad(y)) < RW;
+const lightGreen = ax => { const t = G.clock % 28; return ax === 'v' ? t < 12 : (t >= 14 && t < 26); };   // เขียว 12 วิ · แดงทั้งหมด 2 วิ · สลับ
+function nextInter(c){
+  const ax = Math.abs(Math.sin(c.h)) > Math.abs(Math.cos(c.h)) ? 'h' : 'v', dir = Math.sign(ax === 'h' ? Math.sin(c.h) : Math.cos(c.h)) || 1, a = ax === 'h' ? c.x : c.y;
+  let best = null;
+  for (const r of ROADS){ const d = (r - a)*dir; if (d > -.8 && (!best || d < best.dist)) best = { dist:d, c:r }; }
+  if (!best) return null;
+  const rc = nearRoad(ax === 'h' ? c.y : c.x);
+  return { ax, dist:best.dist, key:ax + best.c, x: ax === 'h' ? best.c : rc, y: ax === 'h' ? rc : best.c, name: ax === 'h' ? VNAME[best.c] : HNAME[best.c] };
+}
+function aheadObs(me, ang, range, half = 1.15){
+  let best = null;
+  const test = (o, r) => {
+    const dx = o.x - me.x, dy = o.y - me.y, fw = dx*Math.sin(ang) + dy*Math.cos(ang), lt = dx*Math.cos(ang) - dy*Math.sin(ang);
+    if (fw > 0 && fw < range && Math.abs(lt) < half && (!best || fw - r < best.d)) best = { d: fw - r, rel: Math.atan2(lt, fw), o };
+  };
+  for (const o of G.objs){
+    if (o === me || (o.kind !== 'veh' && o.kind !== 'ped') || !onRoadAt(o.x, o.y)) continue;
+    test(o, o.kind === 'veh' ? 1 : .5);
+  }
+  if (!G.veh) test({ x:G.x, y:G.y }, .5);                      // ผู้เล่นที่ยืนขวางถนน
+  return best;
+}
+function mkVeh(type, x, y, h, o = {}){
+  const S = VSPEC[type];
+  return { kind:'veh', type, S, name: o.parked ? S.name + 'ที่จอดอยู่' : S.name, x, y, h, hT:h, sp:0, rpm:S.idle, gear:0, cut:0, ign:1, parked:!!o.parked, ai:!!o.ai, cruise:Math.min(o.cruise || 8, S.vmax), hz:rnd(0, 1), hp: type === 'moto' ? 60 : type === 'pickup' ? 140 : 100, hpMax: type === 'moto' ? 60 : type === 'pickup' ? 140 : 100, fire:0, smoke:0, lock:0, hornT:0, v: null };
+}
+function makeTraffic(){
+  G.clock = rnd(0, 28);
+  [['sedan',46.5,58,0], ['moto',46.5,70,0], ['pickup',96.5,52,Math.PI], ['sedan',33.5,100,Math.PI]].forEach(([t,x,y,h]) => G.objs.push(mkVeh(t, x, y, h, { parked:true })));
+  ['sedan','pickup','moto','sedan','moto','pickup'].slice(0, lite() ? 3 : 6).forEach(t => {
+    const ax = Math.random() < .5 ? 'h' : 'v', c = ROADS[Math.floor(Math.random()*3)], dir = Math.random() < .5 ? 1 : -1, lane = laneOf(ax, dir, c);
+    let a, X, Y; do { a = rnd(8, CS - 8); X = ax === 'v' ? lane : a; Y = ax === 'v' ? a : lane; } while (Math.hypot(X - G.x, Y - G.y) < 20);
+    const h = ax === 'v' ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI/2 : Math.PI*1.5);
+    const car = mkVeh(t, X, Y, h, { ai:true, cruise:rnd(9, 13) }); car.sp = car.cruise; G.objs.push(car);
+  });
+}
+function honk(c){
+  const r = c === G.veh ? { rel:0, d:1.5 } : relOf(c.x, c.y);
+  if (c.type === 'moto') tone({ f:760, type:'square', dur:.22, vol:.08, rel:r.rel, d:r.d });
+  else { tone({ f:400, type:'sawtooth', dur:.38, vol:.1, rel:r.rel, d:r.d }); tone({ f:500, type:'sawtooth', dur:.38, vol:.09, rel:r.rel, d:r.d }); }
+}
+function aiStep(c, dt, pv){
+  const ax = Math.abs(Math.sin(c.h)) > .5 ? 'h' : 'v', dir = Math.sign(ax === 'h' ? Math.sin(c.h) : Math.cos(c.h));
+  let vt = c.cruise;
+  const ob = aheadObs(c, c.h, 5 + c.sp*1.5);
+  if (ob) vt = Math.min(vt, Math.max(0, (ob.d - 2.5)*1.1));
+  const ni = nextInter(c);
+  if (ni && !lightGreen(ni.ax)){ const sl = ni.dist - (RW + 2); if (sl > -.8 && sl < 26) vt = Math.min(vt, Math.max(0, sl)*.9); }   // จอดหน้าเส้นตอนไฟแดง
+  c.sp += clamp(vt - c.sp, -12*dt, 5*dt);
+  c.x += Math.sin(c.h)*c.sp*dt; c.y += Math.cos(c.h)*c.sp*dt;
+  const a = ax === 'h' ? c.x : c.y;
+  if ((a < 4 && dir < 0) || (a > CS - 4 && dir > 0)) c.h = (c.h + Math.PI) % TAU;                 // สุดขอบเมือง กลับรถ
+  const d2 = Math.sign(ax === 'h' ? Math.sin(c.h) : Math.cos(c.h)), lc = laneOf(ax, d2, nearRoad(ax === 'h' ? c.y : c.x));
+  if (ax === 'h') c.y += (lc - c.y)*Math.min(1, dt*1.5); else c.x += (lc - c.x)*Math.min(1, dt*1.5);
+  if (ob && ob.d < 5 && c.sp < 1 && (ob.o.kind !== 'veh' || ob.o === G.veh) && (c.hornT -= dt) <= 0){ c.hornT = rnd(4, 8); honk(c); }
+  const r = relOf(c.x, c.y), vx = Math.sin(c.h)*c.sp - pv.x, vy = Math.cos(c.h)*c.sp - pv.y;
+  const dop = r.d > .5 ? clamp(1/(1 - ((vx*(G.x - c.x) + vy*(G.y - c.y))/r.d)/110), .8, 1.25) : 1;      // ดอปเปลอร์: รถวิ่งเข้าหาเสียงสูง วิ่งออกเสียงต่ำ
+  const thr = vt > c.sp + .3 ? .8 : .15;
+  const RV = lite() ? 30 : 40;
+  if (!c.v && r.d < RV) c.v = mkEngine(c.S); else if (c.v && r.d > RV + 10){ stopVoice(c.v); c.v = null; }
+  engRpm(c, thr, dt);
+  if (c.v){ c.eT = (c.eT || 0) + dt; if (c.eT > .05){ c.eT = 0; setEngine(c.v, c.rpm, thr, c.sp, dop); } updateVoice(c.v, r.rel, (.1 + .07*thr + .05*(c.rpm/c.S.red))*volFor(r.d)*(c.cut > 0 ? .4 : 1) + .002, r.d); }
+}
+function stepTraffic(dt){
+  G.clock += dt; if (vehFx(dt)) return;
+  const pv = G.veh ? { x: Math.sin(G.veh.h)*G.veh.sp, y: Math.cos(G.veh.h)*G.veh.sp } : { x:0, y:0 };
+  for (const c of G.objs){
+    if (c.kind !== 'veh' || c === G.veh) continue;
+    if (c.parked){                                                      // ไฟฉุกเฉินกระพริบ ติ๊ก-ต๊อก
+      if (c.wreck) continue;
+      c.hz -= dt;
+      if (c.hz <= 0){ c.hz = 1.1; const r = relOf(c.x, c.y); if (r.d < 26){ tone({ f:1900, type:'square', dur:.025, vol:.07, rel:r.rel, d:r.d }); tone({ f:1450, type:'square', dur:.025, vol:.06, rel:r.rel, d:r.d, delay:.5 }); } }
+    } else if (c.ai) aiStep(c, dt, pv);
+  }
+}
+/* ---- ขึ้นรถ / ปล้นรถ / ลงรถ ---- */
+function nearVeh(maxD){ let b = null; for (const o of G.objs){ if (o.kind !== 'veh' || o === G.veh) continue; const d = Math.hypot(o.x - G.x, o.y - G.y); if (d <= maxD && (!b || d < b.d)) b = { o, d }; } return b; }
+function fleePed(v){
+  const K = { ...PED_KINDS[Math.floor(Math.random()*6)], b:'timid', s:4.2 }, ax = Math.abs(Math.sin(v.h)) > .5 ? 'h' : 'v', c = nearRoad(ax === 'h' ? v.y : v.x);
+  const p = { kind:'ped', name:'คนขับ', K, axis:ax, lane:c + (Math.random() < .5 ? -PL : PL), cross: ax === 'h' ? v.y : v.x, along: ax === 'h' ? v.x : v.y, dir: Math.random() < .5 ? -1 : 1, lastC:null, stepAcc:0, chatT:99,
+    v: loopVoice({ freq:200*K.vp, type:'triangle', lfo:6, lfoDepth:.7, filt:3, rasp:.3, raspF:2200 }) };
+  placePed(p); G.objs.push(p);
+}
+function boardVeh(v){
+  if (v.wreck){ SFX.error(); say('รถพังแล้ว ขับไม่ได้', 'urgent'); return; }
+  if (!v.parked && Math.abs(v.sp) > 2.5){ SFX.error(); say('รถยังวิ่งอยู่. ไปยืนขวางหน้ารถให้มันหยุดก่อน แล้วค่อยแย่ง', 'urgent'); return; }
+  if (!v.parked){
+    noise({ dur:.25, vol:.4, f:900, q:.8 }); fleePed(v); crime(1);
+    const r = relOf(v.x, v.y); vocal({ rel:r.rel, d:r.d, vowel:'a', to:'o', f0:280, f1:210, dur:.6, vol:.24, breath:.4, rough:.4 });
+    say('ปล้นรถ! ดึงคนขับลงจากรถ', 'urgent');
+  }
+  enterVeh(v);
+}
+function enterVeh(v){
+  noise({ dur:.12, vol:.4, f:350 });
+  G.stick = null; G.veh = v; v.parked = false; v.ai = false; v.name = v.S.name;
+  Object.assign(v, { hT: Math.round(v.h/(Math.PI/2))*Math.PI/2, sig:0, sp:0, ign:0, rpm:200, annC:null, lg:null, bpT:0, sgT:0, pgT:0, pedT:0, scT:0, ebT:0, hit:0, lock:0, turning:false, uturn:false, rk:undefined, deT:0, stk:0 });
+  if (!v.v) v.v = mkEngine(v.S);
+  tone({ f:70, type:'sawtooth', dur:.7, vol:.22, slide:1.8 }); noise({ dur:.6, vol:.15, f:400, q:2, ft:'bandpass', sweep:1.5 });
+  say(`ขึ้น${v.S.name}แล้ว. ลากนิ้วขึ้นเร่ง ลากลงเบรก ลากเฉียงเพื่อเลี้ยว. สองนิ้วปัดขึ้นเพื่อลงจากรถ`, 'urgent');
+}
+function exitVeh(force){
+  const v = G.veh;
+  if (!force && Math.abs(v.sp) > 2.5){ SFX.error(); say('ช้าลงก่อนค่อยลงจากรถ', 'urgent'); return; }
+  const rx = Math.cos(v.h), ry = -Math.sin(v.h);
+  const spot = [2.2, -2.2].map(k => ({ x: v.x + rx*k, y: v.y + ry*k })).find(q => !inBlock(q.x, q.y)) || { x:v.x, y:v.y };
+  G.veh = null; G.stick = null; G.x = spot.x; G.y = spot.y; G.fi = idx8(v.h); G.ckey = undefined;
+  v.sp = 0; v.parked = true; v.hz = 0; if (!v.wreck) v.name = v.S.name + 'ที่จอดอยู่'; stopVoice(v.v); v.v = null;
+  noise({ dur:.12, vol:.4, f:350 }); say(force ? 'ออกจากรถ' : 'ลงจากรถแล้ว. ไฟฉุกเฉินกระพริบ', 'urgent');
+}
+/* ---- ขับรถ ---- */
+function crashSnd(kind){
+  if (kind === 'hard'){ noise({ dur:.45, vol:.75, f:420, q:.7 }); tone({ f:110, type:'sine', dur:.4, vol:.45, slide:.25 }); noise({ dur:.25, vol:.2, f:4500, ft:'highpass', delay:.04 }); }
+  else if (kind === 'car'){ tone({ f:95, type:'sine', dur:.22, vol:.35, slide:.5 }); noise({ dur:.18, vol:.25, f:500 }); noise({ dur:.05, vol:.12, f:2600, ft:'bandpass', delay:.12 }); }   // ตุ้บ แล้วมีเสียงกรุ๊งกริ๊งนิดหน่อย
+  else { tone({ f:130, type:'sine', dur:.2, vol:.3, slide:.5 }); noise({ dur:.12, vol:.2, f:700 }); }
+}
+function crash(v, p){
+  if (v.hit > 0) return false;
+  v.hit = 1.2; if (G.school){ crashSnd('car'); v.sp = 0; v.lock = 1.1; say('ชน! ในโรงเรียนไม่เสียพลังชีวิต ลองใหม่ ผ่อนคันเร่ง', 'urgent'); return false; }
+  const moto = v.type === 'moto', hard = p > 6;
+  crashSnd(hard ? 'hard' : moto ? 'moto' : 'car');
+  v.sp = 0; v.lock = 1.1; dmgVeh(v, p*1.4);
+  if (p > 3){
+    const dmg = Math.round(p*(moto ? 2.2 : 1.2)); P.hp -= dmg; SFX.hurt(); vibrate(60);
+    if (P.hp <= 0){ faint(); return true; }
+    if (moto && hard && G.veh === v){ noise({ dur:.5, vol:.3, f:1800, q:.5, ft:'bandpass', delay:.15 }); exitVeh(true); say(`ตกรถ! เสียพลังชีวิต ${dmg}`, 'urgent'); return true; }
+    say(`ชน! เสียพลังชีวิต ${dmg}. ลากนิ้วลงเพื่อถอยหลัง`, 'urgent');
+  } else say('ชน', 'low');
+  return false;
+}
+function dmgVeh(v, n){
+  if (v.wreck) return; v.hp -= n;
+  if (v.hp <= 0){
+    v.wreck = true; v.sp = 0; v.ai = false; v.parked = true; v.name = v.S.name + 'ที่พังแล้ว'; stopVoice(v.v); v.v = null;
+    if (Math.random() < .45){ v.fire = 7; say(v === G.veh ? 'รถไฟไหม้! รีบลงจากรถ แล้วถอยห่าง' : `${v.S.name}ไฟไหม้ ถอยห่างไว้`, 'urgent'); }
+    else say(v === G.veh ? 'รถพัง ขับต่อไม่ได้' : `${v.S.name}พัง`, 'urgent');
+  } else if (v.hp < v.hpMax*.45 && !v.smoke){ v.smoke = 1; if (v === G.veh) say('ควันขึ้นจากเครื่อง', 'urgent'); }
+}
+function panic(x, y){ for (const o of G.objs) if (o.kind === 'ped' && Math.hypot(o.x - x, o.y - y) < 16) o.flee = 8; }
+function explode(v){
+  const was = v === G.veh, r = was ? { rel:0, d:1 } : relOf(v.x, v.y);
+  noise({ dur:1.4, vol:.95, rel:r.rel, d:r.d, f:260, q:.6 }); noise({ dur:.5, vol:.5, rel:r.rel, d:r.d, f:3000, ft:'highpass' });
+  tone({ f:60, type:'sawtooth', dur:.9, vol:.5, slide:.3, rel:r.rel, d:r.d }); vibrate([120, 40, 120]);
+  G.objs = G.objs.filter(o => o !== v); stopVoice(v.v);
+  if (was){ G.veh = null; G.stick = null; G.fi = idx8(v.h); G.ckey = undefined; }
+  const pd = Math.hypot(v.x - G.x, v.y - G.y);
+  panic(v.x, v.y); if (pd < 30) crime(1);
+  for (const o of G.objs.slice()){
+    const d = Math.hypot(o.x - v.x, o.y - v.y);
+    if (o.kind === 'ped' && d < 7){ G.objs = G.objs.filter(q => q !== o); stopVoice(o.v); }
+    else if (o.kind === 'veh' && d < 6) dmgVeh(o, 60);
+  }
+  if (was || pd < 8){
+    const dmg = was ? 45 : Math.round(40*(1 - pd/8)); P.hp -= dmg; SFX.hurt();
+    if (P.hp <= 0){ faint(); return true; }
+    say(`ระเบิด! เสียพลังชีวิต ${dmg}`, 'urgent');
+  } else say('ได้ยินเสียงระเบิด', 'urgent');
+  return false;
+}
+function vehFx(dt){
+  for (const c of G.objs.slice()){
+    if (c.kind !== 'veh') continue;
+    const r = c === G.veh ? { rel:0, d:1.5 } : relOf(c.x, c.y);
+    if (c.smoke && !c.wreck){ c.smT = (c.smT || 0) - dt; if (c.smT <= 0){ c.smT = .6; if (r.d < 25) noise({ dur:.5, vol:.07, rel:r.rel, d:r.d, f:3500, ft:'highpass' }); } }
+    if (c.fire > 0){
+      c.fire -= dt; c.frT = (c.frT || 0) - dt;
+      if (c.frT <= 0){ c.frT = .13; if (r.d < 30) noise({ dur:.12, vol:.12*volFor(r.d) + .02, rel:r.rel, d:r.d, f:900 + Math.random()*1600, q:1.2, ft:'bandpass' }); }
+      if (c.fire <= 0 && explode(c)) return true;
+    }
+  }
+  return false;
+}
+function pedInCone(range){
+  let b = null;
+  for (const o of G.objs){ if (o.kind !== 'ped') continue; const r = relOf(o.x, o.y); if (r.d <= range && Math.abs(r.rel) <= 60*Math.PI/180 && (!b || r.d < b.d)) b = { o, ...r }; }
+  return b;
+}
+/* ตำรวจกับระดับความร้อน (ดาว): ทำร้ายคน ปล้นรถ ยิงปืนใกล้คนอื่น รถชนคน → ตำรวจรู้ · ตำรวจมาตามทิศของเสียงไซเรน · ซ่อนตัวหรือหนีไกลๆ แล้วดาวจะลดเอง */
+function crime(n){
+  const before = P.heat || 0; P.heat = Math.min(5, before + n); G.heatT = 25; G.lastCrime = now();
+  if (P.heat > before && (!G.heatAnn || now() - G.heatAnn > 8)){ G.heatAnn = now(); say(`ตำรวจรู้แล้ว! ระดับความร้อน ${P.heat} ดาว`, 'urgent'); }
+}
+function siren(rel, d){ [0, .5, 1.0].forEach((t, i) => tone({ f: i % 2 ? 950 : 700, type:'sine', dur:.45, vol:.12, rel, d, delay:t, slide: i % 2 ? .75 : 1.35 })); }
+function heatTick(dt){
+  if (!(P.heat > 0)) return;
+  const cops = G.enemies.filter(e => e.type === 'cop' || e.type === 'copg'), near = cops.some(e => relOf(e.x, e.y).d < 30);
+  G.heatT = (G.heatT ?? 25) - (near ? 0 : dt); if (near) G.heatT = Math.max(G.heatT, 15);
+  if (G.heatT <= 0){ P.heat--; G.heatT = 25; say(P.heat > 0 ? `ระดับความร้อนลดลง เหลือ ${P.heat} ดาว` : 'ตำรวจเลิกตามแล้ว', 'urgent'); }
+  if (!Z().roads) return;
+  G.copT = (G.copT ?? 3) - dt;
+  if (G.copT <= 0){
+    G.copT = Math.max(3, 9 - 1.5*P.heat);
+    if (now() - (G.lastCrime ?? -99) > 14) return;                    // ตำรวจมาเฉพาะช่วงแรกหลังก่อเหตุ หนีพ้นแล้วดาวลดเอง
+    if (cops.length < Math.min(P.heat, 3) + (P.heat >= 4 ? 1 : 0)){
+      const e = spawnEnemy(P.heat >= 3 && cops.length % 2 === 1 ? 'copg' : 'cop', 1, true), r = relOf(e.x, e.y);
+      siren(r.rel, r.d); say('ตำรวจมาแล้ว ทาง' + relName(r.rel), 'urgent');
+    }
+  }
+}
+function chaseTick(dt){                                                       // รถตำรวจไล่ตามหลังตอนขับรถหนี (ตั้งแต่ 2 ดาว)
+  if (!Z().roads) return;
+  const cc = G.objs.find(o => o.cop);
+  if (!cc){
+    if (G.veh && P.heat >= 2 && now() - (G.lastCrime ?? -99) < 40 && ((G.chaseT = (G.chaseT ?? 4) - dt) <= 0)){
+      G.chaseT = 20; const v = G.veh, hc = Math.round(v.h/(Math.PI/2))*Math.PI/2, bx = v.x - Math.sin(hc)*55, by = v.y - Math.cos(hc)*55;
+      if (Math.abs(wrap(v.h - hc)) < .2 && driveOk(bx, by)){
+        const car = mkVeh('sedan', bx, by, hc, { ai:true, cruise:20 }); car.cop = true; car.name = 'รถตำรวจ'; car.sp = 18; G.objs.push(car);
+        const r = relOf(bx, by); siren(r.rel, r.d); say('มีรถตำรวจไล่ตามหลัง ฟังเสียงไซเรน', 'urgent');
+      }
+    }
+    return;
+  }
+  const r = relOf(cc.x, cc.y);
+  cc.sirT = (cc.sirT ?? 0) - dt; if (cc.sirT <= 0){ cc.sirT = 3.2; siren(r.rel, r.d); }
+  if (P.heat === 0 || r.d > 160){ G.objs = G.objs.filter(o => o !== cc); stopVoice(cc.v); return; }
+  if (r.d < 9 && (!G.veh || Math.abs(G.veh.sp) < 3)){                                          // คนขับหยุดรถ ตำรวจลงมาจับ
+    cc.ai = false; cc.parked = true; cc.cop = false; cc.name = 'รถตำรวจที่จอดอยู่'; stopVoice(cc.v); cc.v = null;
+    for (let i = 0; i < 2; i++) spawnEnemy(P.heat >= 3 ? 'copg' : 'cop', 1, true);
+    say('ตำรวจลงจากรถมาแล้ว!', 'urgent');
+  }
+}
+const CRY = {
+  scream: (vp, rel, d) => vocal({ rel, d, vowel:'a', to:'e', f0:420*vp, f1:540*vp, dur:.6, vol:.28, breath:.3, rough:.35 }),
+  pain:   (vp, rel, d) => vocal({ rel, d, vowel:'a', f0:300*vp, f1:220*vp, dur:.4, vol:.28, breath:.35, rough:.3 }),
+  death:  (vp, rel, d) => vocal({ rel, d, vowel:'a', to:'o', f0:320*vp, f1:90*vp, dur:1.1, vol:.3, breath:.35, rough:.5 })
+};
+function takeGear(k){
+  const g = GEAR[k]; if (!P.owned.includes(k)) P.owned.push(k);
+  if (k === 'pistol'){ P.ammo = (P.ammo || 0) + 12; say(`เก็บปืนพก ได้กระสุน 12 นัด รวม ${P.ammo}. สวมที่เมนูอุปกรณ์ แล้วแตะครึ่งบนเพื่อยิงตามทิศที่หัน`, 'urgent'); }
+  else if (g.atk > GEAR[P.weapon].atk){ P.weapon = k; SFX.equip(); say(`เก็บ${g.name} สวมให้แล้ว โจมตีแรงขึ้น บวก ${g.atk}`, 'urgent'); }
+  else say(`เก็บ${g.name}. สวมที่เมนูอุปกรณ์`, 'urgent');
+  save();
+}
+function gunBang(rel, d){ noise({ dur:.35, vol:.7, rel, d, f:1800, q:.5 }); tone({ f:220, type:'sawtooth', dur:.25, vol:.35, rel, d, slide:.2 }); noise({ dur:.5, vol:.12, rel, d, f:500, delay:.08 }); vibrate(30); }
+function shoot(){
+  if (G.atkCd > 0) return; G.atkCd = .45;
+  if (!(P.ammo > 0)){ SFX.error(); say('กระสุนหมด', 'urgent'); return; }
+  P.ammo--; gunBang(0, 1.5); if (G.objs.some(o => o.kind === 'ped' && relOf(o.x, o.y).d < 30)) crime(1);
+  let best = null;                                                    // เล็งตามทิศที่หัน ไกลสุด 30 ก้าว กรวยแคบ เลือกตัวที่ใกล้สุด
+  const test = (o, kind) => { const r = relOf(o.x, o.y); if (r.d < 30 && Math.abs(r.rel) < .22 && (!best || r.d < best.d)) best = { o, kind, ...r }; };
+  G.enemies.forEach(e => test(e, 'e')); G.objs.forEach(o => { if (o.kind === 'ped') test(o, 'p'); });
+  if (!best){ say(`ยิงพลาด เหลือกระสุน ${P.ammo}`, 'low'); return; }
+  const dmg = 16 + P.lvl*2;
+  if (best.kind === 'e') damageEnemy(best.o, dmg, 0, false); else hitPed(best, dmg + 2, true);
+  say(`โดน${best.o.name || best.o.T.name} เหลือกระสุน ${P.ammo}`, 'low');
+}
+function hitPed(h, dmg, shot){
+  const p = h.o, K = p.K; SFX.hit(h.rel); vibrate(12); crime(1);
+  if (K.b !== 'timid'){                                           // นักเลง/ยาม: กลายเป็นศัตรูเต็มระบบต่อสู้
+    G.objs = G.objs.filter(o => o !== p); stopVoice(p.v);
+    const e = spawnEnemy(K.b, 1, true); e.x = p.x; e.y = p.y; e.state = 'stalk'; e.vp = K.vp; if (shot) damageEnemy(e, dmg, 0, false);
+    panic(p.x, p.y); say(`${p.name}โกรธ สู้กลับ!`, 'urgent'); return;
+  }
+  p.hp = (p.hp ?? 30) - dmg;
+  CRY.pain(K.vp, h.rel, h.d); panic(p.x, p.y);
+  if (p.hp <= 0){ CRY.death(K.vp, h.rel, h.d); G.objs = G.objs.filter(o => o !== p); stopVoice(p.v); const g = Math.round(rnd(2, 6)*(K.rich ? 3 : 1)); P.gold += g; setTimeout(SFX.coin, 300); say(`ล้ม${p.name}. ได้เงิน ${g}`, 'normal'); }
+  else say(`${p.name}ร้องแล้ววิ่งหนี`, 'low');
+}
+/* ============ สถานที่ + ภารกิจ ============ */
+const PLACES = [ { n:'ธนาคาร', x:90, y:40 }, { n:'อู่ซ่อมรถ', x:140, y:40 }, { n:'โรงพยาบาล', x:40, y:90 }, { n:'ตลาดกลางเมือง', x:90, y:90 }, { n:'สถานีตำรวจ', x:140, y:90 }, { n:'สวนสาธารณะ', x:90, y:140 }, { n:'หอนาฬิกา', x:40, y:140 }, { n:'นักดนตรีข้างถนน', x:140, y:140 } ];
+/* ============ เนื้อเรื่อง ตอนที่ 1: "แผ่นเสียงของลุงชัย" ============
+   ไม่มีใครบอกว่าต้องเริ่มตรงไหน ต้องเดินสำรวจ ฟังเสียงฮัมเพลงที่ลอยมาจากสวนสาธารณะ แล้วคุยกับผู้คน */
+const STORY = [
+  { text:null, hint:'ยังไม่มีภารกิจ. เมืองนี้มีเรื่องเล่าอยู่เยอะ ลองเดินสำรวจและคุยกับผู้คนดู' },
+  { text:'ลุงชัยฝากบัตรเยี่ยมไข้ให้นนท์ ไปโรงพยาบาล ขึ้นลิฟต์ไปชั้น 3 หาห้อง 305 ฟังเสียงเครื่องวัดชีพจร', to:'โรงพยาบาล' },
+  { text:'นนท์ฝากกุญแจตู้เซฟหมายเลข 17 ไปที่ธนาคาร ระวังพวกที่ตามหา', to:'ธนาคาร' },
+  { text:'นักเลงสองคนดักอยู่หน้าธนาคาร ล้มพวกมันให้ได้', to:'ธนาคาร' },
+  { text:'เข้าประตูธนาคาร ไปที่ห้องนิรภัยทางขวา เปิดตู้เซฟหมายเลข 17', to:'ธนาคาร' },
+  { text:'ในตู้มีจดหมายกับแผ่นเสียง ไปหาช่างแดงที่อู่ซ่อมรถ ขับไปก็ได้ จะได้ทัน', to:'อู่ซ่อมรถ' },
+  { text:'ช่างแดงบอกให้เอาแผ่นไปเปิดที่ศาลาดนตรีในสวนสาธารณะ เข้าทางประตูสวน แล้วแตะที่ศาลา', to:'สวนสาธารณะ' },
+  { text:'หัวหน้าแก๊งมาถึงศาลาดนตรีแล้ว สู้ให้ชนะ', to:'สวนสาธารณะ' },
+  { text:'ลุงชัยฟังแผ่นเสียง เสียงกระซิบบอกว่าครึ่งหลังของเพลงซ่อนอยู่ในห้องเครื่องของหอนาฬิกา ห้องนั้นเปิดตอนเที่ยงตรง ไปที่หอนาฬิกา เข้าประตู แล้วไปที่เครื่องจักร', to:'หอนาฬิกา' },
+  { text:'จดหมายในห้องเครื่องบอกว่าผู้กำกับสถานีตำรวจอยู่เบื้องหลังแก๊ง ไปที่สถานีตำรวจ เข้าประตูแล้วเผชิญหน้า', to:'สถานีตำรวจ' },
+  { text:'ผู้กำกับสมศักดิ์ลงมือแล้ว สู้ให้ชนะ', to:'สถานีตำรวจ' }
+];
+const placeOf = n => PLACES.find(q => q.n === n);
+function missionText(){ return missionText0() + (P.heat > 0 ? ` ระดับความร้อน ${P.heat} ดาว.` : ''); }
+function missionText0(){
+  P.ch = P.ch || 0; const st = STORY[P.ch];
+  if (!st) return 'จบเนื้อเรื่องที่มีอยู่แล้ว. เดินเล่นในเมือง เก็บกล่องซ่อน และเปิดดูคู่มือได้';
+  if (!st.text) return st.hint;
+  const q = placeOf(st.to), r = relOf(q.x, q.y);
+  return `${st.text}. ${st.to}อยู่${relName(r.rel)} ${cells(r.d)} ช่อง.` + (P.ch === 3 ? ` ล้มแล้ว ${P.mp || 0} จาก 2.` : '');
+}
+function advance(ch, msg, gold, xp){
+  P.ch = ch; P.mp = 0; P.gold += gold; gainXp(xp); setTimeout(SFX.quest, 200); save();
+  say(`${msg} ได้เงิน ${gold}. ${STORY[ch] && STORY[ch].text ? 'ภารกิจใหม่ ' + STORY[ch].text : 'จบเนื้อเรื่องที่มีอยู่แล้ว ขอบคุณที่เล่น. เดินเล่นและเก็บกล่องซ่อนต่อได้'}`, 'urgent');
+}
+function nearPlace(n, d = 10){ const q = placeOf(n); return Math.hypot(G.x - q.x, G.y - q.y) < d; }
+function storyTick(dt){
+  P.ch = P.ch || 0; const city = Z().roads; heatTick(dt); chaseTick(dt);
+  if (!city) P.tod = ((P.tod ?? 8) + dt/90) % 24;                                // เวลาเดินต่อแม้อยู่ในตึก
+  if (city) for (const q of PLACES){
+    const d = Math.hypot(G.x - q.x, G.y - q.y);
+    if (d < 12 && G.nearP !== q.n){ G.nearP = q.n; say(`ถึงบริเวณ${q.n}`, 'low'); } else if (d > 16 && G.nearP === q.n) G.nearP = null;
+  }
+  // เสียงฮัมเพลง: ลอยมาจากทางเข้าสวนในเมือง และจากลุงชัยตอนอยู่ในสวน (ได้ยินจากไกล)
+  const em = G.objs.find(o => o.id === 'chai' || (o.kind === 'gate' && o.to === 'park'));
+  if (em){
+    G.chT = (G.chT || 3) - dt;
+    if (G.chT <= 0){ G.chT = 8; const r = relOf(em.x, em.y); if (r.d < 70) [587, 740, 880, 784, 740, 659].forEach((f, i) => setTimeout(() => tone({ f, type:'sine', dur:.5, vol:.1, rel:r.rel, d:r.d }), i*430)); }
+  }
+  const fight = G.enemies.length > 0;
+  if (city){
+    if (P.ch === 2 && nearPlace('ธนาคาร')){
+      P.ch = 3; P.mp = 0; spawnEnemy('thug', 1, true); spawnEnemy('thug', 1, true);
+      say('ถึงธนาคาร. ได้ยินเสียงฝีเท้าวิ่งมาดักหน้า นักเลงสองคน!', 'urgent');
+    } else if (P.ch === 3){
+      if ((P.mp || 0) >= 2) advance(4, 'ล้มครบแล้ว. ตอนนี้เข้าไปในธนาคารได้.', 30, 20);
+      else if (!fight){ if (nearPlace('ธนาคาร', 30)){ for (let i = (P.mp || 0); i < 2; i++) spawnEnemy('thug', 1, true); } else P.ch = 2; }
+    } else if (P.ch === 7) P.ch = 6; else if (P.ch === 10) P.ch = 9;                                        // ออกจากสวนกลางคัน ให้เริ่มฉากใหม่
+  } else if (G.zid === 'park' && P.ch === 7){
+    if ((P.mp || 0) >= 1) advance(8, 'หัวหน้าแก๊งล้มแล้ว. ลุงชัยเปิดแผ่นเสียง ในเพลงมีเสียงกระซิบบอกที่ซ่อนของ ที่แก๊งตามหามาทั้งชีวิต คือต้นฉบับเพลงที่ลุงชัยแต่งทิ้งไว้.', 300, 150);
+    else if (!fight) spawnEnemy('boss', 1, true);
+  } else if (G.zid === 'police' && (P.ch === 9 || P.ch === 10)){
+    const boss = () => { const b = spawnEnemy('boss', 1, true); b.T = { ...b.T, name:'ผู้กำกับสมศักดิ์' }; };
+    if (P.ch === 9){ P.ch = 10; P.mp = 0; boss(); spawnEnemy('copg', 1, true); say('ประตูห้องทำงานเปิด ผู้กำกับสมศักดิ์ยืนรออยู่ พร้อมตำรวจถือปืน เขารู้แล้วว่าคุณรู้ความจริง!', 'urgent'); }
+    else if ((P.mp || 0) >= 1) advance(11, 'ผู้กำกับสมศักดิ์ล้มแล้ว. ตำรวจที่เหลือยอมวางอาวุธ ต้นฉบับเพลงทั้งสองครึ่งถูกส่งกลับให้ลุงชัย เสียงเพลงของเขาจะไม่ถูกใครแย่งไปอีก.', 400, 200);
+    else if (!fight) boss();
+  }
+}
+function storyTalk(npc){
+  P.ch = P.ch || 0; const sp = t => say(`${npc.name}: ${t}`, 'urgent');
+  switch (npc.id){
+    case 'chai':
+      if (P.ch === 0){ P.ch = 1; P.pass = true; save(); sp('อ้าว มีคนมาฟังเพลงลุงด้วย. หลานลุงชื่อนนท์ นอนป่วยอยู่โรงพยาบาล ชั้นสาม ห้องสามศูนย์ห้า ลุงเดินไปไม่ไหว. ช่วยเอาบัตรเยี่ยมไข้ใบนี้ไปให้เขาหน่อย แล้วบอกว่าลุงยังฮัมเพลงเดิมอยู่'); setTimeout(() => say(`ภารกิจใหม่ ${STORY[1].text}`, 'urgent'), 300); }
+      else if (P.ch >= 11) sp('ขอบใจนะ เพลงนี้ลุงจะไม่ให้ใครแย่งไปอีก. มานั่งฟังด้วยกันไหม');
+      else if (P.ch >= 8) sp('ครึ่งหลังของเพลงซ่อนอยู่ในห้องเครื่องของหอนาฬิกา ห้องนั้นเปิดตอนเที่ยงตรงเท่านั้น');
+      else sp('รีบไปเถอะ เพลงลุงรอได้ แต่คนป่วยรอไม่ได้');
+      break;
+    case 'nurse':
+      if (!P.pass) sp('ขออภัยค่ะ เวลาเยี่ยมต้องมีบัตรผู้เยี่ยมไข้ ลิฟต์ล็อกอยู่');
+      else sp('เชิญค่ะ ลิฟต์อยู่ทางขวา ผู้ป่วยชั้นสามอยู่ทางซ้ายสุด ฟังเสียงเครื่องวัดชีพจรนะคะ');
+      break;
+    case 'elevator': elevatorMenu(); break;
+    case 'p204': sp('ซู่... (ผู้ป่วยหลับอยู่ ไม่ใช่คนที่ตามหา)'); break;
+    case 'p301': sp('ผมห้องสามศูนย์หนึ่ง ห้องนนท์อยู่ถัดไป ได้ยินเสียงปี๊บๆ นั่นแหละ'); break;
+    case 'non':
+      if (P.ch === 1) advance(2, 'นนท์: ลุงชัยเหรอ ขอบคุณที่มา. ฟังนะ กุญแจดอกนี้เปิดตู้เซฟหมายเลขสิบเจ็ดที่ธนาคาร ข้างในคือของที่แก๊งนักเลงตามหา ผมเดินไม่ไหว รีบเอาไปเก็บก่อนพวกมันมา ระวังตัวด้วย.', 40, 20);
+      else if (P.ch === 0) sp('คุณเป็นใคร ผมไม่รู้จักนะ');
+      else sp('รีบไปธนาคารเถอะ');
+      break;
+    case 'teller': sp('ธนาคารปิดให้บริการแล้วค่ะ แต่ห้องนิรภัยอยู่ทางขวา ถ้ามีกุญแจ เชิญได้เลย'); break;
+    case 'vault':
+      if (P.ch === 4){
+        tone({ f:900, type:'square', dur:.05, vol:.12 }); tone({ f:700, type:'square', dur:.05, vol:.12, delay:.25 }); tone({ f:90, type:'sawtooth', dur:.9, vol:.2, delay:.6, slide:.5 });
+        setTimeout(() => advance(5, 'ไขกุญแจตู้เซฟหมายเลข 17 ได้ยินเสียงบานเหล็กเปิด พบจดหมายกับแผ่นเสียงเก่า. จดหมายเขียนว่า ส่งแผ่นนี้ให้ช่างแดงที่อู่.', 60, 30), 1300);
+      } else if (P.ch < 2) say('ตู้เซฟหมายเลข 17 ล็อกอยู่ ไม่มีกุญแจ', 'urgent');
+      else if (P.ch < 4) say('ตู้เซฟล็อกอยู่ ไว้จัดการพวกนักเลงข้างนอกก่อน', 'urgent');
+      else say('ตู้เซฟว่างเปล่าแล้ว', 'urgent');
+      break;
+    case 'dae':
+      if (P.ch === 5) advance(6, 'ช่างแดง: แผ่นนี้ลุงชัยอัดไว้สมัยเป็นวาทยกร ในเสียงมีรหัสบอกที่ซ่อนของ ต้องเปิดบนเครื่องเก่าที่ศาลาดนตรีในสวนสาธารณะเท่านั้น. เข้าทางประตูสวน แล้วไปแตะที่ศาลา. แก๊งรู้แล้วว่าแผ่นอยู่ที่ไหน รีบไปเถอะ.', 60, 30);
+      else sp(P.ch < 5 ? 'อู่ยุ่งอยู่ ไว้ค่อยมานะ' : 'ไปศาลาดนตรีเร็วเข้า');
+      break;
+    case 'gossip': sp(['ได้ยินว่าลุงชัยที่สวนสาธารณะเคยเป็นวาทยกรชื่อดัง เดี๋ยวนี้เหลือแค่ฮัมเพลงคนเดียว', 'ระวังตัวนะ แก๊งนักเลงช่วงนี้ซ่องสุมเยอะ บางคนพกมีด บางคนพกปืน', 'หมอยาที่โรงพยาบาลรักษาให้ฟรี ถ้าเลือดหมดอย่าลืมไปหา'][Math.floor(Math.random()*3)]); break;
+    case 'busker':
+      if (P.gold < 10) sp('ฟังเพลงเพราะไหม ไว้มีเงินสิบเหรียญแล้วมาคุยนะ ผมมีเรื่องจะบอก');
+      else {
+        const c = G.drops.filter(d => d.cache).map(d => ({ d, ...relOf(d.x, d.y) })).sort((a, b) => a.d - b.d)[0];
+        if (!c) sp('ของที่ซ่อนไว้ในเมือง คุณเก็บครบหมดแล้วนะ เก่งมาก');
+        else { P.gold -= 10; SFX.coin(); sp(`ขอบคุณสำหรับทิป. ของที่ซ่อนไว้ ใกล้ที่สุดอยู่ทาง${relName(c.rel)} ราว ${cells(c.d)} ก้าว ฟังเสียงกริ๊งๆ แวววาว`); }
+      }
+      break;
+    case 'machine':
+      if (P.ch === 8){
+        const h = Math.floor(P.tod ?? 8);
+        if (h === 12){ tone({ f:392, type:'sine', dur:1.2, vol:.2 }); tone({ f:60, type:'square', dur:.8, vol:.2, delay:.2 }); advance(9, 'เที่ยงตรงพอดี! เฟืองหมุน ห้องเครื่องเปิด พบแผ่นเสียงครึ่งหลังกับจดหมาย จดหมายเขียนว่า ผู้กำกับสมศักดิ์ แห่งสถานีตำรวจ เป็นคนหนุนหลังแก๊ง.', 100, 60); }
+        else { const wait = (12 - (P.tod ?? 8) + 24) % 24; say(`ห้องเครื่องล็อกอยู่ จะเปิดตอนเที่ยงตรง ตอนนี้ ${h} นาฬิกา รออีกราว ${Math.ceil(wait*1.5)} นาทีจริง. รอในหอนาฬิกาได้ เวลาเดินต่อ`, 'urgent'); }
+      } else say(P.ch > 8 ? 'ห้องเครื่องว่างเปล่าแล้ว' : 'เครื่องจักรนาฬิกาเดินติ๊กๆ', 'urgent');
+      break;
+    case 'sarge':
+      if (!(P.heat > 0)) sp('ที่นี่สถานีตำรวจ ถ้าถูกตามอยู่ มาจ่ายค่าปรับเพื่อล้างความร้อนได้ ดาวละ 40 เหรียญ');
+      else {
+        const cost = 40*P.heat;
+        openList('ตำรวจเวร', [
+          { label:`จ่ายค่าปรับ ${cost} เหรียญ ล้างความร้อน`, act: () => { if (P.gold < cost){ SFX.error(); say(`เงินไม่พอ ต้องใช้ ${cost}`, 'urgent'); return; } P.gold -= cost; P.heat = 0; SFX.coin(); closeList(); say('จ่ายค่าปรับแล้ว ตำรวจเลิกตามคุณ', 'urgent'); save(); } },
+          { label:'ไม่จ่าย', act: closeList }
+        ], closeList, `คุณถูกตามอยู่ ${P.heat} ดาว. `, true);
+      }
+      break;
+    case 'band':
+      if (P.ch === 6){
+        P.ch = 7; P.mp = 0; save(); [392, 494, 587, 740].forEach((f, i) => setTimeout(() => tone({ f, type:'sine', dur:.8, vol:.14 }), i*500));
+        say('วางแผ่นเสียงบนเครื่องเก่า เสียงเพลงของลุงชัยดังก้องสวน. แล้วได้ยินเสียงรถหลายคันจอดหน้าสวน หัวหน้าแก๊งมาถึงแล้ว!', 'urgent');
+        setTimeout(() => { spawnEnemy('boss', 1, true); spawnEnemy('thug', 1, true); }, 2300);
+      } else say('ศาลาดนตรีเก่า มีเครื่องเล่นแผ่นเสียงตั้งอยู่ตรงกลาง', 'urgent');
+      break;
+  }
+}
+/* ============ ลูกเล่นของเมือง: เวลา ฝน หอนาฬิกา ของซ่อน นักดนตรีข้างถนน ============ */
+const TOWER = { x:40, y:140 };
+const CACHES = [ [33.5, 20, 'potion'], [46.5, 125, 'gold'], [96.5, 70, 'ammo'], [83.5, 160, 'gold'], [20, 96.5, 'bigPotion'], [160, 83.5, 'ammo'], [150, 133.5, 'gold'], [60, 33.5, 'potion'] ];
+function makeCaches(){
+  P.found = P.found || [];
+  CACHES.forEach(([x, y, kind], i) => {
+    if (P.found.includes(i)) return;
+    G.drops.push({ kind:'potion', cache:true, name:'กล่องซ่อน', x, y, v:null, vs:{ freq:1568, type:'sine', lfo:6, lfoDepth:.95, filt:5, rasp:.15, raspF:7000 },
+      fn: () => {
+        P.found.push(i);
+        if (kind === 'gold'){ const g = Math.round(rnd(40, 90)); P.gold += g; say(`เจอกล่องซ่อน! มีเงิน ${g}. เก็บแล้ว ${P.found.length} จาก ${CACHES.length}`, 'urgent'); }
+        else if (kind === 'ammo'){ P.ammo = (P.ammo || 0) + 6; say(`เจอกล่องซ่อน! มีกระสุน 6 นัด รวม ${P.ammo}. เก็บแล้ว ${P.found.length} จาก ${CACHES.length}`, 'urgent'); }
+        else { P.inv[kind]++; say(`เจอกล่องซ่อน! มี${ITEMS[kind].name}. เก็บแล้ว ${P.found.length} จาก ${CACHES.length}`, 'urgent'); }
+        setTimeout(SFX.quest, 200); save();
+      } });
+  });
+}
+function timeText(){
+  const t = P.tod ?? 8, h = Math.floor(t), m = Math.floor((t - h)*60), ph = G.phase === 'night' ? 'กลางคืน' : G.phase === 'dusk' ? 'ช่วงเย็น' : 'กลางวัน';
+  return `ตอนนี้ ${h} นาฬิกา ${m} นาที ${ph}. เก็บกล่องซ่อนแล้ว ${(P.found || []).length} จาก ${CACHES.length}`;
+}
+function applyAmbient(){
+  const ph = G.phase;
+  setAmbient(ph === 'night' ? { ft:'bandpass', f:5200, g:.02, q:6 } : ZONES.city.amb);   // กลางคืน = เสียงแมลง
+}
+function chime(h){                                                    // หอนาฬิกาตีบอกเวลา ได้ยินจากไกล
+  const r = relOf(TOWER.x, TOWER.y), n = (h % 12) || 12;
+  if (r.d > 110) return;
+  for (let i = 0; i < n; i++) tone({ f:392, type:'sine', dur:1.3, vol:.2, rel:r.rel, d:r.d, delay:i*.95 }), tone({ f:785, type:'sine', dur:.9, vol:.08, rel:r.rel, d:r.d, delay:i*.95 });
+}
+function worldTick(dt){
+  P.tod = ((P.tod ?? 8) + dt/90) % 24;                                // 1 ชั่วโมงในเกม = 90 วินาที
+  const h = Math.floor(P.tod), phase = (h < 6 || h >= 19) ? 'night' : (h < 8 || h >= 17) ? 'dusk' : 'day';
+  if (G.hour !== h){ if (G.hour !== undefined) chime(h); G.hour = h; }
+  if (G.phase !== phase){
+    if (G.phase !== undefined) say({ night:'ค่ำแล้ว ถนนเงียบลง มีเสียงแมลง', dusk:'ใกล้ค่ำ ลมเย็นลง', day:'เช้าแล้ว เมืองเริ่มคึกคัก' }[phase], 'normal');
+    G.phase = phase; applyAmbient();
+  }
+  for (const d of G.drops){                                           // เสียงของซ่อน สร้างเฉพาะตอนอยู่ใกล้
+    if (!d.cache) continue; const r = relOf(d.x, d.y);
+    if (!d.v && r.d < 22) d.v = loopVoice(d.vs); else if (d.v && r.d > 30){ stopVoice(d.v); d.v = null; }
+  }
+  const bk = G.objs.find(o => o.id === 'busker');                      // นักดนตรีข้างถนนเล่นเพลง
+  if (bk){
+    G.bkT = (G.bkT ?? 4) - dt;
+    if (G.bkT <= 0){ G.bkT = 9; const r = relOf(bk.x, bk.y); if (r.d < 70) [523, 659, 784, 659, 880, 784, 659, 523].forEach((f, i) => setTimeout(() => tone({ f, type:'triangle', dur:.5, vol:.11, rel:r.rel, d:r.d }), i*330)); }
+  }
+}
+function elevatorMenu(){
+  if (!P.pass){ SFX.error(); say('ลิฟต์ล็อกอยู่ ต้องใช้บัตรผู้เยี่ยมไข้', 'urgent'); return; }
+  const cur = Number(G.zid.slice(4));
+  openList('ลิฟต์', [1, 2, 3].map(n => ({ label: n === cur ? `ชั้น ${n} ชั้นนี้` : `ชั้น ${n}`, act: () => ride(n, cur) })).concat([{ label:'ออกจากลิฟต์', act: closeList }]), closeList, 'กดเลือกชั้น. ', true);
+}
+function ride(n, cur){
+  if (n === cur){ say('อยู่ชั้นนี้แล้ว', 'urgent'); return; }
+  closeList(); tone({ f:1320, dur:.4, vol:.12 }); tone({ f:110, type:'sine', dur:1.9, vol:.13, delay:.3 });
+  say(`ลิฟต์กำลัง${n > cur ? 'ขึ้น' : 'ลง'}`, 'urgent');
+  setTimeout(() => { tone({ f:1320, dur:.5, vol:.14 }); tone({ f:990, dur:.6, vol:.12, delay:.25 }); enterZone('hosp' + n, 15, 10, `ติ๊ง ถึงชั้น ${n}. `); }, 2300);
+}
+/* ---- โรงพยาบาล 3 ชั้น + คนในเมือง ---- */
+const HAMP = { ft:'lowpass', f:600, g:.02, q:.5 }, HREV = { len:1.6, decay:3, level:.3 }, BEEP = f => ({ freq:f, type:'sine', lfo:1.2, lfoDepth:.95, filt:8 });
+const ELEV = { id:'elevator', name:'ลิฟต์', story:true, x:18, y:10, snd:{ freq:150, type:'sine', lfo:.5, lfoDepth:.4, filt:3 } };
+ZONES.hosp1 = { name:'โรงพยาบาล ชั้น 1', size:24, safe:true, amb:HAMP, rev:HREV, intro:'ล็อบบี้โรงพยาบาล เงียบ มีเสียงรองเท้าก้องๆ. มีเคาน์เตอร์พยาบาลและลิฟต์.',
+  npcs:[ { id:'nurse', name:'พยาบาล', story:true, x:6, y:10, snd:{ freq:520, type:'sine', lfo:.9, lfoDepth:.5, filt:4 } }, ELEV ],
+  gates:[ { to:'city', x:12, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.hosp2 = { name:'โรงพยาบาล ชั้น 2', size:24, safe:true, amb:HAMP, rev:HREV, intro:'ทางเดินวอร์ดชั้นสอง. มีลิฟต์.',
+  npcs:[ { id:'p204', name:'ผู้ป่วยห้อง 204', story:true, x:6, y:14, snd:BEEP(900) }, ELEV ], gates:[] };
+ZONES.hosp3 = { name:'โรงพยาบาล ชั้น 3', size:24, safe:true, amb:HAMP, rev:HREV, intro:'ทางเดินวอร์ดชั้นสาม. ฟังเสียงปี๊บๆ ของเครื่องวัดชีพจร.',
+  npcs:[ { id:'p301', name:'ผู้ป่วยห้อง 301', story:true, x:6, y:6, snd:BEEP(780) }, { id:'non', name:'นนท์', story:true, x:6, y:18, snd:BEEP(1000) }, ELEV ], gates:[] };
+ZONES.bank = { name:'ธนาคาร', size:24, safe:true, amb:HAMP, rev:HREV, intro:'ในธนาคาร พื้นหินก้องเสียง. พนักงานอยู่ทางซ้าย ห้องนิรภัยอยู่ทางขวา.',
+  npcs:[ { id:'teller', name:'พนักงานธนาคาร', story:true, x:6, y:10, snd:{ freq:480, type:'sine', lfo:.8, lfoDepth:.5, filt:4 } },
+         { id:'vault', name:'ตู้เซฟหมายเลข 17', story:true, x:18, y:10, snd:{ freq:90, type:'square', lfo:.3, lfoDepth:.3, filt:2 } } ],
+  gates:[ { to:'city', x:12, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.park = { name:'สวนสาธารณะ', size:40, safe:false, amb:{ ft:'highpass', f:2200, g:.012, q:.5 }, rev:{ len:.8, decay:4, level:.2 },
+  intro:'สวนสาธารณะ มีเสียงนกและใบไม้ไหว. ได้ยินเสียงฮัมเพลง และมีศาลาดนตรีอยู่ใจกลางสวน.',
+  npcs:[ { id:'chai', name:'ลุงชัย', story:true, x:10, y:24, snd:{ freq:330, type:'triangle', lfo:2.2, lfoDepth:.7, filt:4 } },
+         { id:'band', name:'ศาลาดนตรี', story:true, x:22, y:20, snd:{ freq:196, type:'sine', lfo:.6, lfoDepth:.5, filt:3 } } ],
+  gates:[ { to:'city', x:20, y:.5, name:'ทางออกสวนสาธารณะ' } ] };
+['hosp1', 'hosp2', 'hosp3', 'bank', 'park'].forEach(k => ZONES[k].inCity = true); ZONES.city.inCity = true;
+ZONES.city.gates.push({ to:'hosp1', x:47.5, y:97, name:'ประตูโรงพยาบาล', out:{ x:46.5, y:100.5 } });
+ZONES.city.gates.push({ to:'bank', x:97.5, y:47, name:'ประตูธนาคาร', out:{ x:96.5, y:50.5 } });
+ZONES.city.gates.push({ to:'park', x:97.5, y:146.5, name:'ประตูสวนสาธารณะ', out:{ x:96.5, y:150 } });
+ZONES.tower = { name:'หอนาฬิกา', size:20, safe:true, inCity:true, edge:'กำแพง', amb:HAMP, rev:HREV, intro:'ในหอนาฬิกา ได้ยินเสียงเฟืองและลูกตุ้มดังติ๊กๆ. เครื่องจักรอยู่ตรงกลาง.',
+  npcs:[ { id:'machine', name:'เครื่องจักรนาฬิกา', story:true, x:10, y:12, snd:{ freq:120, type:'square', lfo:2, lfoDepth:.8, filt:3 } } ],
+  gates:[ { to:'city', x:10, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.police = { name:'สถานีตำรวจ', size:24, safe:false, inCity:true, edge:'กำแพง', amb:HAMP, rev:HREV, intro:'ในสถานีตำรวจ ได้ยินเสียงโทรศัพท์และเสียงพิมพ์ดีด. เคาน์เตอร์ตำรวจเวรอยู่ทางซ้าย.',
+  npcs:[ { id:'sarge', name:'ตำรวจเวร', story:true, x:6, y:10, snd:{ freq:300, type:'triangle', lfo:1.3, lfoDepth:.5, filt:4 } } ],
+  gates:[ { to:'city', x:12, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.city.gates.push({ to:'tower', x:47.5, y:147, name:'ประตูหอนาฬิกา', out:{ x:46.5, y:150.5 } });
+ZONES.city.gates.push({ to:'police', x:147.5, y:97, name:'ประตูสถานีตำรวจ', out:{ x:146.5, y:100.5 } });
+ZONES.market = { name:'ตลาดกลางเมือง', size:30, safe:true, inCity:true, amb:{ ft:'bandpass', f:700, g:.035, q:.4 }, rev:{ len:.8, decay:3, level:.2 },
+  intro:'ตลาดกลางเมือง เสียงคนพูดจอแจ. พ่อค้าอยู่ทางซ้าย ขายยา เกราะ อาวุธ และกระสุน.',
+  npcs:[ { id:'shop', name:'พ่อค้า', x:8, y:14, snd:{ freq:260, type:'triangle', lfo:2.4, lfoDepth:.6, filt:4 } },
+         { id:'gossip', name:'แม่ค้า', story:true, x:20, y:12, snd:{ freq:380, type:'sine', lfo:1.6, lfoDepth:.5, filt:4 } } ],
+  gates:[ { to:'city', x:15, y:.5, name:'ประตูตลาด' } ] };
+ZONES.city.gates.push({ to:'market', x:97.5, y:97, name:'ประตูตลาด', out:{ x:96.5, y:100.5 } });
+ZONES.hosp1.npcs.push({ id:'healer', name:'หมอยา', x:6, y:18, snd:{ freq:660, type:'sine', lfo:1.1, lfoDepth:.5, filt:4 } });
+['hosp1', 'hosp2', 'hosp3', 'bank', 'market'].forEach(k => ZONES[k].edge = 'กำแพง'); ZONES.park.edge = 'รั้วสวน';   // ในสถานที่ไม่ใช่ขอบเมือง
+ZONES.city.npcs = [ { id:'dae', name:'ช่างแดง', story:true, x:146.5, y:46.5, snd:{ freq:240, type:'sawtooth', lfo:3.1, lfoDepth:.6, filt:3 } },
+  { id:'busker', name:'นักดนตรีข้างถนน', story:true, x:146.5, y:146.5, snd:{ freq:262, type:'triangle', lfo:.4, lfoDepth:.3, filt:5 } } ];
+const driveOk = (x, y) => x > .5 && x < CS - .5 && y > .5 && y < CS - .5 && onRoadAt(x, y);
+function edgeAhead(v, ang){ for (let t = 3; t <= 60; t += 2) if (!driveOk(v.x + Math.sin(ang)*t, v.y + Math.cos(ang)*t)) return t; return 99; }
+function driveStep(dt){
+  const v = G.veh, S = v.S, st = G.stick || { s:0, f:0 }, as = P.assist !== false, R = 4;
+  v.ign = Math.min(1, v.ign + dt/.9); v.hit = Math.max(0, v.hit - dt); v.pedT -= dt; v.scT -= dt; v.ebT -= dt;
+  let thr = Math.max(0, st.f), brk = Math.min(1, Math.max(0, -st.f*1.3)); const steer = Math.abs(st.s) > .25 ? st.s : 0;
+  if (v.wreck){ exitVeh(true); return; }
+  v.lock = Math.max(0, v.lock - dt); if (v.lock > 0) thr = 0;
+  const ni = nextInter(v);
+  let cap = S.vmax;
+  if (as && v.sig && ni && ni.dist < 26) cap = Math.min(cap, 8.5);                 // ผู้ช่วยชะลอก่อนเลี้ยว
+  const dirA = v.sp >= 0 ? v.h : v.h + Math.PI, ob = aheadObs(v, dirA, 36);
+  if (as && ob) cap = Math.min(cap, Math.sqrt(20*Math.max(0, ob.d - 2.5)));
+  const ed = (v.turning || v.uturn) ? 99 : edgeAhead(v, dirA);                    // ทางตัน: ถนนสุดที่ขอบเมือง เตือนล่วงหน้าและเบรกให้
+  if (as && ed < 99) cap = Math.min(cap, Math.sqrt(20*Math.max(0, ed - 4)));
+  v.deT = (v.deT || 0) - dt;
+  if (as && v.sp > cap + 1.5 && (ed < 99 || ob || (v.sig && ni && ni.dist < 26))){ brk = 1; thr = 0; }       // เร็วเกินกว่าที่หยุดทัน: ผู้ช่วยเบรกจนเหลือความเร็วที่ปลอดภัย
+  if (ed < 48 && Math.abs(v.sp) > 1 && (!ni || ni.dist > ed) && v.deT <= 0){ v.deT = 10; say(`ทางตัน! ถนนสุดอีก ${cells(ed)} ก้าว ${as ? 'จะเบรกให้' : 'รีบเบรก'}. หยุดแล้วลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ`, 'urgent'); }
+  else if (ed < 10 && Math.abs(v.sp) < 1 && v.deT <= 0){ v.deT = 10; say('ถึงปลายถนนแล้ว ลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ', 'urgent'); }
+          // ผู้ช่วยไม่ยอมให้คันเร่งพุ่งเข้าใส่ของที่ขวางอยู่ จอดเว้นระยะให้
+  if (as && ob && Math.abs(v.sp) > 2 && (ob.d / Math.max(.5, Math.abs(v.sp)) < 1.1 || ob.d < 2.2)){      // เบรกฉุกเฉิน
+    brk = 1; thr = 0; if (v.ebT <= 0){ say('เบรกฉุกเฉิน', 'low'); v.ebT = 2; }
+  }
+  if (v.sp < 0 && thr > 0) v.sp = Math.min(0, v.sp + 14*dt);
+  else if (brk && v.sp > .3) v.sp = Math.max(0, v.sp - 15*brk*dt);
+  else if (brk) v.sp = Math.max(-3.5, v.sp - 3.5*dt);
+  else if (v.sp < thr*cap) v.sp = Math.min(thr*cap, v.sp + S.acc*dt*(v.ign < 1 ? 0 : 1));
+  else v.sp = Math.max(thr*cap, v.sp - (thr ? 4 : 2.2)*dt);
+  const turnBy = steer*1.7*dt*clamp(Math.abs(v.sp)/3, 0, 1)*(v.sp < 0 ? -1 : 1);
+  if (v.uturn){                                                                  // กลับรถ: หมุนกลับทิศ 180 องศา
+    const w = 2.4*dt; v.h += clamp(wrap(v.hT - v.h), -w, w);
+    if (Math.abs(wrap(v.hT - v.h)) < .02){ v.h = v.hT; v.uturn = false; say(`กลับรถเสร็จ มุ่งหน้า${COMP4(v.h)}`, 'urgent'); }
+  }
+  else if (steer){ v.h += turnBy; v.turning = false; v.hT = Math.round(v.h/(Math.PI/2))*Math.PI/2; }
+  else if (as){
+    if (v.sig && ni && v.sp > 1 && ni.dist <= (v.sig < 0 ? R + LN : R - LN)){ v.hT += v.sig*Math.PI/2; v.sig = 0; v.turning = true; }     // ถึงจุดเริ่มเลี้ยว
+    if (v.turning){
+      const w = Math.max(1, Math.abs(v.sp))/R*dt; v.h += clamp(wrap(v.hT - v.h), -w, w);
+      if (Math.abs(wrap(v.hT - v.h)) < .02){ v.h = v.hT; v.turning = false; say(`เลี้ยวเสร็จ มุ่งหน้า${COMP4(v.h)}`, 'urgent'); }
+    } else v.h += wrap(v.hT - v.h)*Math.min(1, dt*4);
+  }
+  const hc = Math.round(v.h/(Math.PI/2))*Math.PI/2, ax = Math.abs(Math.sin(hc)) > .5 ? 'h' : 'v', dir = Math.sign(ax === 'h' ? Math.sin(hc) : Math.cos(hc));
+  const lc = laneOf(ax, dir, nearRoad(ax === 'h' ? v.y : v.x)), off = ax === 'h' ? -dir*(v.y - lc) : dir*(v.x - lc);   // ขวาของเลนเป็นบวก
+  if (as && !steer && !v.turning && !v.uturn){ const k = Math.min(1, dt*1.4); if (ax === 'h') v.y += (lc - v.y)*k; else v.x += (lc - v.x)*k; }
+  // เคลื่อนที่ + ขอบถนน
+  const nx = v.x + Math.sin(v.h)*v.sp*dt, ny = v.y + Math.cos(v.h)*v.sp*dt, ok = (x, y) => x > .5 && x < CS - .5 && y > .5 && y < CS - .5 && onRoadAt(x, y);
+  if (ok(nx, ny)){ v.x = nx; v.y = ny; }
+  else {
+    const dxm = Math.abs(nx - v.x), dym = Math.abs(ny - v.y), slow = () => { if (Math.abs(v.sp) > 4) v.sp *= 1 - dt*3; };   // เฉียดขอบถนน แค่ชะลอ ไม่มีเสียงซ้ำ
+    if (ok(nx, v.y) && dxm >= dym*.7){ v.x = nx; slow(); }
+    else if (ok(v.x, ny) && dym >= dxm*.7){ v.y = ny; slow(); }
+    else { if (Math.abs(v.sp) > 2.5 && v.lock <= 0 && crash(v, Math.abs(v.sp))) return; v.sp = 0; }                   // ชนตรงๆ: ตูมครั้งเดียว แล้วเงียบ
+  }
+  for (const o of G.objs){
+    if (o === v) continue;
+    if (o.kind === 'veh' && Math.hypot(o.x - v.x, o.y - v.y) < 1.9){
+      if (crash(v, Math.abs(v.sp) + (o.parked ? 0 : Math.abs(o.sp)*.5))) return;
+      const dx = v.x - o.x, dy = v.y - o.y, d = Math.hypot(dx, dy) || 1; v.x += dx/d*.4; v.y += dy/d*.4;
+      if (o.ai){ o.sp *= .3; honk(o); }
+    } else if (o.kind === 'ped' && Math.abs(v.sp) > 1 && v.pedT <= 0 && Math.hypot(o.x - v.x, o.y - v.y) < 1.2){
+      v.pedT = 1; v.sp *= .5; crime(1); const r = relOf(o.x, o.y);
+      vocal({ rel:r.rel, d:r.d, vowel:'a', f0:300, f1:240, dur:.4, vol:.25, breath:.3, rough:.3 }); noise({ dur:.2, vol:.4, f:300 }); say(`ชน${o.name}! ระวัง`, 'urgent');
+    }
+  }
+  // เสียงบอกทาง: สี่แยกข้างหน้า (เสียงสูง = ไฟเขียว · ต่ำหยาบ = ไฟแดง)
+  if (ni && ni.dist < 44 && Math.abs(v.sp) > 1){
+    const green = lightGreen(ni.ax);
+    if (v.annC !== ni.key && ni.dist > 6){ v.annC = ni.key; v.lg = green; say(`สี่แยก ${ni.name} ข้างหน้า ${cells(ni.dist)} ช่อง. ${green ? 'ไฟเขียว' : 'ไฟแดง'}`, 'normal'); }
+    else if (v.annC === ni.key && v.lg !== green && ni.dist > 4){ v.lg = green; say(green ? 'ไฟเขียวแล้ว' : 'ไฟแดงแล้ว', 'normal'); }
+    v.pgT -= dt;
+    if (v.pgT <= 0){
+      v.pgT = clamp(ni.dist/44, .3, 1); const r = relOf(ni.x, ni.y), dd = Math.min(r.d, 12);
+      if (green) tone({ f:1175, dur:.08, vol:.1, rel:r.rel, d:dd }); else tone({ f:196, type:'square', dur:.14, vol:.07, rel:r.rel, d:dd });
+    }
+  }
+  // เซ็นเซอร์ข้างหน้า: บี๊บถี่ขึ้นเมื่อใกล้ ทิศตามตำแหน่งสิ่งกีดขวาง
+  v.bpT -= dt;
+  if (ob && ob.d < 28 && v.bpT <= 0){ v.bpT = clamp(ob.d/28, .08, 1)*.9; tone({ f:650 + 900*(1 - ob.d/28), type:'square', dur:.05, vol:.1, rel: ob.rel + (v.sp < 0 ? Math.PI : 0), d:3 }); }
+  // ไฟเลี้ยว: ติ๊กข้างซ้ายหรือขวา
+  if (v.sig){ v.sgT -= dt; if (v.sgT <= 0){ v.sgT = .45; v.sgF = !v.sgF; tone({ f:v.sgF ? 1700 : 1300, type:'square', dur:.03, vol:.08, rel:v.sig*1.2, d:1.2 }); } }
+  // เสียงเครื่องยนต์ (เลื่อนซ้ายขวาตามตำแหน่งในเลน)
+  engRpm(v, thr, dt); v.eT = (v.eT || 0) + dt; if (v.eT > .04){ v.eT = 0; setEngine(v.v, v.rpm, thr, v.sp, 1); }
+  updateVoice(v.v, clamp(off/3, -1, 1)*1.15, (.11 + .1*thr + .08*(v.rpm/S.red))*(v.cut > 0 ? .4 : 1), 1.2);
+  const ci = cityInfo(v.x, v.y);                                                  // เข้าสู่ถนนใหม่ บอกชื่อถนนและทิศ
+  if (ci.kind === 'road' && ci.key !== v.rk){ if (v.rk !== undefined && Math.abs(v.sp) > 1) say(ci.text.replace('ลงถนน ', 'เข้าสู่') + ' มุ่งหน้า' + COMP4(v.h), 'normal'); v.rk = ci.key; }
+  v.stk = (thr > 0 && Math.abs(v.sp) < .3 && v.ign >= 1 && v.lock <= 0) ? (v.stk || 0) + dt : 0;   // ติดอยู่
+  if (v.stk > 2.5){ v.stk = -4; say('ติดอยู่ มีของขวางหรือสุดทาง ลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ', 'urgent'); }
+  G.x = v.x; G.y = v.y; G.fi = idx8(v.h);
+}
+function driveScan(){
+  const v = G.veh, ni = nextInter(v), ob = aheadObs(v, v.sp >= 0 ? v.h : v.h + Math.PI, 30), ci = cityInfo(v.x, v.y);
+  let t = `${ci.text.replace('ลงถนน ', 'บน')}. ความเร็ว ${Math.round(Math.abs(v.sp)*3.6)}.`;
+  if (ni) t += ` อีก ${cells(ni.dist)} ช่องถึงสี่แยก ${ni.name}. ${lightGreen(ni.ax) ? 'ไฟเขียว' : 'ไฟแดง'}.`;
+  t += ob ? ` ${ob.o.name || 'มีคน'}อยู่ข้างหน้า ${cells(ob.d)} ช่อง.` : ' ข้างหน้าโล่ง.';
+  if (v.sig) t += ` ขอเลี้ยว${v.sig < 0 ? 'ซ้าย' : 'ขวา'}อยู่.`;
+  say(t, 'urgent');
+}
+function driveGesture(g, a){
+  const v = G.veh;
+  if (g === 'stickStart' || g === 'stick') G.stick = a;
+  else if (g === 'stickEnd') G.stick = null;
+  else if (g === 'flick'){ v.sp *= .55; noise({ dur:.5, vol:.3, f:2500, q:1.5, ft:'bandpass', sweep:.5 }); say('เบรกมือ', 'low'); }
+  else if (g === 'punch'){ honk(v); if (G.school) G.school.horn = true; }
+  else if (g === 'turnL' || g === 'turnR'){ const sg = g === 'turnL' ? -1 : 1; v.sig = v.sig === sg ? 0 : sg; say(v.sig ? `ขอเลี้ยว${sg < 0 ? 'ซ้าย' : 'ขวา'}ที่สี่แยกหน้า` : 'ยกเลิกสัญญาณเลี้ยว', 'urgent'); }
+  else if (g === 'about' || g === 'kick'){
+    if (v.sig){ v.sig = 0; say('ยกเลิกสัญญาณเลี้ยว', 'urgent'); }
+    else if (g === 'about'){
+      if (Math.abs(v.sp) < 5){ v.hT = Math.round(v.h/(Math.PI/2))*Math.PI/2 + Math.PI; v.uturn = true; v.turning = false; say('กลับรถ', 'urgent'); }
+      else say('ช้าลงก่อนค่อยกลับรถ', 'urgent');
+    }
+  }
+  else if (g === 'scan') driveScan();
+  else if (g === 'twoTap') say(`${v.S.name}. ความเร็ว ${Math.round(Math.abs(v.sp)*3.6)} กิโลเมตรต่อชั่วโมง${v.sp < -.2 ? ' กำลังถอยหลัง' : ''}. ผู้ช่วยขับ ${P.assist === false ? 'ปิด' : 'เปิด'}. พลังชีวิต ${Math.round(P.hp)}`, 'urgent');
+  else if (g === 'twoUp') exitVeh();
+  else return false;
+  return true;
+}
+
+/* ============ สถานะ ============ */
+let mode = 'start';
+let P = null;     // ข้อมูลตัวละครที่บันทึกได้
+let G = null;     // สถานะในโซนปัจจุบัน
+function freshProfile(){
+  return { lvl:1, xp:0, maxHp:100, hp:100, gold:20, inv:{ potion:2, bigPotion:0 },
+           owned:['fist','shirt'], weapon:'fist', armor:'shirt',
+           q:0, qp:0, qActive:false, ms:0, mp:0, ch:0, pass:false, zone:'city', x:46.5, y:46.5, fi:0, kills:0, bossKills:0 };
+}
+function save(){ if (P && G){ P.zone = G.zid; P.x = G.x; P.y = G.y; P.fi = G.fi; store.set('save', P); } }
+const atk = () => GEAR[P.weapon].atk;
+const def = () => GEAR[P.armor].def;
+
+const Z = () => ZONES[G.zid];
+const face = () => G.veh ? G.veh.h : G.fi * STEP;
+function relOf(px, py){
+  const dx = px - G.x, dy = py - G.y;
+  return { d: Math.hypot(dx, dy), rel: wrap(Math.atan2(dx, dy) - face()), world: Math.atan2(dx, dy) };
+}
+function wallsRaw(){
+  const S = Z().size;
+  return [
+    { name:'ทิศเหนือ',   ang:0,           d: S - G.y },
+    { name:'ทิศตะวันออก', ang:Math.PI/2,   d: S - G.x },
+    { name:'ทิศใต้',     ang:Math.PI,     d: G.y },
+    { name:'ทิศตะวันตก', ang:-Math.PI/2,  d: G.x }
+  ];
+}
+
+/* ============ เข้าโซน ============ */
+function enterZone(zid, x, y, prefix=''){
+  if (G){ G.enemies.forEach(e => stopVoice(e.v)); G.drops.forEach(d => stopVoice(d.v)); G.objs.forEach(o => stopVoice(o.v)); G.wallV.forEach(stopVoice); }
+  const zone = ZONES[zid];
+  G = { zid, x, y, fi: G ? G.fi : P.fi, enemies:[], drops:[], objs:[], stick:null, stepAcc:0,
+        invuln:0, dodgeCd:0, atkCd:0, combo:[], heartT:0, bumpT:0, sta:100, staT:1, breathT:0, token:null, lastDodge:null, spawnT:2, ambT:2, beacon:null, beaconT:0,
+        near:null, saveT:15, bossT: zone.boss ? 2.5 : 0 };
+  (zone.npcs || []).forEach(n => G.objs.push({ kind:'npc', ...n, v: loopVoice({ ...n.snd, rasp:.12, raspF:4000 }) }));
+  zone.gates.forEach(g => G.objs.push({ kind:'gate', ...g, v: loopVoice({freq:330, type:'sine', lfo:7, lfoDepth:.8, filt:8, rasp:.18, raspF:5500}) }));
+  G.wallV = [0,1,2,3].map(() => loopVoice({freq:110, type:'triangle', lfo:2, lfoDepth:.3, filt:3, rasp:.15, raspF:1500}));
+  setAmbient(zone.amb); setReverb(zone.rev);
+  if (zone.roads){ makePeds(zone.peds || 10); makeTraffic(); makeCaches(); }
+  mode = 'game'; last = now();
+  let txt = `${prefix}${zone.name}. ${zone.intro} หัน${COMPASS[G.fi]}.`;
+  if (zone.boss) txt += ' หัวหน้าแก๊งกำลังมา เตรียมตัว!';
+  say(txt, 'urgent');
+  save();
+}
+function travel(gate){
+  SFX.portal();
+  const target = ZONES[gate.to];
+  const back = target.gates.find(g => g.to === G.zid) || { x: target.size/2, y: target.size/2 };
+  if (back.out){ enterZone(gate.to, back.out.x, back.out.y, 'ออกสู่'); return; }
+  const c = target.size/2, dx = c - back.x, dy = c - back.y, n = Math.hypot(dx, dy) || 1;
+  // หันหน้าเข้าหาใจกลางแผนที่ใหม่
+  G.fi = idx8(Math.atan2(dx, dy));
+  enterZone(gate.to, back.x + dx/n*2.5, back.y + dy/n*2.5, 'เข้าสู่');
+}
+
+/* ============ ศัตรู ============ */
+function spawnEnemy(type, mult, near){
+  const T = TYPES[type], S = Z().size;
+  let x = S/2, y = S/2;
+  for (let k = 0; k < 30; k++){
+    x = rnd(2, S-2); y = rnd(2, S-2);
+    if (near){ const a = Math.random()*TAU; x = clamp(G.x + Math.sin(a)*9, 2, S-2); y = clamp(G.y + Math.cos(a)*9, 2, S-2); }
+    const farP = Math.hypot(x - G.x, y - G.y) > (near ? 6 : 11);
+    const farG = G.objs.every(o => Math.hypot(o.x - x, o.y - y) > 5);
+    if (farP && farG) break;
+  }
+  const e = { type, T, x, y, hp: Math.round(T.hp*mult), maxHp: Math.round(T.hp*mult), mult, vp: T.vp * rnd(.94, 1.06),
+              state: near ? 'stalk' : 'idle', tx:x, ty:y, wt:0, actT: rnd(1, 2), stagger:0, stepAcc:0,
+              strafe: Math.random() < .5 ? -1 : 1, atk:null, stateT:0 };
+  e.v = loopVoice({ freq: T.freq * rnd(.95, 1.05), lfo: T.lfo, rasp:.3, raspF: 2200 + T.freq*10 });
+  G.enemies.push(e);
+  if (near){ const r = relOf(x, y); SFX.alert(r.rel, T.freq, r.d); SHOUT.taunt(e.vp, r.rel, r.d); }
+  return e;
+}
+function killEnemy(e){ stopVoice(e.v); G.enemies = G.enemies.filter(x => x !== e); if (G.token === e) G.token = null; }
+
+function onKill(e){
+  const r = relOf(e.x, e.y);
+  SFX.death(r.rel, e.T.freq, r.d); SHOUT.death(e.vp, r.rel, r.d); killEnemy(e); P.kills++; if (e.type === 'cop' || e.type === 'copg') crime(1); if (Z().roads && P.ch >= 3 && (e.type === 'thug' || e.type === 'guard' || e.type === 'knife' || e.type === 'gun' || e.type === 'boss')) P.mp = (P.mp || 0) + 1;
+  const gold = Math.round(rnd(e.T.gold[0], e.T.gold[1]) * e.mult);
+  P.gold += gold;
+  setTimeout(SFX.coin, 350);
+  let txt = `ล้ม${e.T.name}. ได้เงิน ${gold}.`;
+  // ดรอปยา
+  if (Math.random() < (e.type === 'boss' ? 1 : .22)){
+    const kind = (e.type === 'boss' || e.type === 'brute') ? 'bigPotion' : 'potion';
+    G.drops.push({ kind, x: e.x, y: e.y, v: loopVoice({freq:1320, type:'sine', lfo:3, lfoDepth:.9, filt:4, rasp:.1, raspF:6500}) });
+    txt += ` ${ITEMS[kind].name}หล่นอยู่ เดินไปเก็บได้.`;
+  }
+  const gk = { guard:'gbaton', knife:'knife', gun:'pistol', cop:'gbaton', copg:'pistol' }[e.type];            // ยามทิ้งกระบอง คนถือมีดทิ้งมีด คนถือปืนทิ้งปืนกับกระสุน
+  if (gk && (gk === 'pistol' || !P.owned.includes(gk))){
+    G.drops.push({ kind:'potion', gear:gk, name:GEAR[gk].name, x:e.x, y:e.y, v: loopVoice({ freq:1100, type:'square', lfo:4, lfoDepth:.8, filt:4, rasp:.1, raspF:6500 }) });
+    txt += ` ${GEAR[gk].name}หล่นอยู่ เดินไปเก็บได้.`;
+  }
+  // ภารกิจ
+  const Q = QUESTS[P.q];
+  if (P.qActive && Q && Q.type === e.type && P.qp < Q.n){
+    P.qp++;
+    txt += P.qp >= Q.n ? ' ภารกิจสำเร็จ! กลับไปหาครูมวยที่เมือง.' : ` ภารกิจ ${P.qp} จาก ${Q.n}.`;
+    if (P.qp >= Q.n) setTimeout(SFX.quest, 600);
+  }
+  if (e.type === 'boss'){ P.bossKills++; setTimeout(SFX.victory, 500); txt = 'คุณล้มหัวหน้าแก๊งได้แล้ว! ' + txt; }
+  say(txt, 'normal');
+  gainXp(Math.round(e.T.xp * e.mult));
+}
+
+/* ============ การกระทำของผู้เล่น ============ */
+function turn(dir){ G.fi = (G.fi + dir + 8) % 8; SFX.turn(dir); say(`หัน${dir < 0 ? 'ซ้าย' : 'ขวา'}. ${COMPASS[G.fi]}`, 'urgent'); }
+function aboutFace(){ G.fi = (G.fi + 4) % 8; SFX.about(); say(`กลับหลัง. ${COMPASS[G.fi]}`, 'urgent'); }
+function gainXp(n){
+  P.xp += n;
+  while (P.xp >= P.lvl * 30){
+    P.xp -= P.lvl * 30; P.lvl++; P.maxHp += 15; P.hp = Math.min(P.maxHp, P.hp + 40);
+    SFX.levelUp(); say(`เลเวลอัพ! เลเวล ${P.lvl}. พลังชีวิตสูงสุด ${P.maxHp}`, 'normal');
+    save();
+  }
+}
+function toStalk(e){ e.state = 'stalk'; e.actT = rnd(e.T.cool[0], e.T.cool[1]); e.atk = null; if (G.token === e) G.token = null; }
+function damageEnemy(e, dmg, stagger, isKick){
+  const r = relOf(e.x, e.y), S = Z().size;
+  if (e.state === 'idle'){ e.state = 'stalk'; e.actT = .6; }
+  // ศัตรูที่ยืนวนรอจังหวะอยู่ จะถอยหลบการโจมตีได้ — ต้องตีตอนมันเข้ามาตี ตอนหลังตีพลาด หรือตอนเสียหลัก
+  else if (e.state === 'stalk' && e.stagger <= 0 && Math.random() < e.T.evade){
+    e.x = clamp(e.x + Math.sin(r.world)*1.3, .5, S-.5); e.y = clamp(e.y + Math.cos(r.world)*1.3, .5, S-.5);
+    noise({ dur:.18, vol:.2, rel:r.rel, d:r.d, f:2200, ft:'highpass', sweep:.4 }); say(`${e.T.name}ถอยหลบ`, 'low');
+    punishWhiff(.5);
+    return;
+  }
+  // ตั้งการ์ด: ต่อยไม่เข้า, เตะทำลายการ์ด
+  if (e.state === 'guard'){
+    if (!isKick){
+      ATKSFX.block(r.rel); say('ศัตรูตั้งการ์ด ต่อยไม่เข้า ใช้เตะ', 'low');
+      if (!G.token || G.token === e){ G.token = e; e.state = 'windup'; e.atk = 'jab'; e.wt = .4; SHOUT.jab(e.vp, r.rel, r.d); ATKSFX.jab(r.rel, .4); }
+      return;
+    }
+    ATKSFX.guardBreak(r.rel); say('ทำลายการ์ด!', 'low');
+    dmg = Math.round(dmg * .6); stagger = 1.3; e.state = 'stalk';
+  }
+  if (e.stagger > 0) dmg = Math.round(dmg * 1.5);              // ตีตอนศัตรูเสียหลัก แรงขึ้น
+  e.hp -= dmg;
+  if (stagger){
+    if ((e.state === 'windup' && ATK[e.atk] && ATK[e.atk].armor) || e.state === 'close'){ ATKSFX.armor(r.rel); stagger = 0; }   // เตะกวาด/ทุบหนัก/กำลังพุ่งเข้ามา ขัดจังหวะไม่ได้
+    else { e.stagger = Math.max(e.stagger, stagger); if (e.state === 'windup' || e.state === 'close'){ toStalk(e); } }
+  }
+  const push = stagger ? .6 : .15;
+  e.x = clamp(e.x + Math.sin(r.world)*push, .5, S-.5); e.y = clamp(e.y + Math.cos(r.world)*push, .5, S-.5);
+  if (e.hp <= 0) onKill(e); else { SFX.pain(r.rel, e.T.freq); SHOUT.pain(e.vp, r.rel, r.d); }
+}
+function inCone(range, cone){
+  return G.enemies.map(e => ({ e, ...relOf(e.x, e.y) })).filter(o => o.d <= range && Math.abs(o.rel) <= cone).sort((a,b) => a.d - b.d);
+}
+function nearestObj(kind, maxD){
+  let best = null;
+  for (const o of G.objs){ if (kind && o.kind !== kind) continue; const d = Math.hypot(o.x - G.x, o.y - G.y); if (d <= maxD && (!best || d < best.d)) best = { o, d }; }
+  return best;
+}
+const COST = { p:8, k:22, dodge:16 };
+function useSta(n){
+  if (G.sta < n){ ME.tired(); say('หมดแรง รอสักครู่', 'low'); return false; }
+  G.sta -= n; G.staT = 0; return true;
+}
+function attack(kind){
+  if (kind === 'p' && P.weapon === 'pistol' && !G.veh) return shoot();
+  // แตะครึ่งบนใกล้ NPC = คุย
+  const npc = nearestObj('npc', TALK);
+  if (npc && kind === 'p'){ talk(npc.o); return; }
+  const gt = nearestObj('gate', 3.2);
+  if (gt && kind === 'p'){ SFX.select(); travel(gt.o); return; }                 // แตะเพื่อเข้าประตู เหมือนแตะคุย
+  const vh = nearVeh(2.6);
+  if (vh && kind === 'p'){ boardVeh(vh.o); return; }
+  const pd = nearestObj('ped', TALK);
+  if (pd && kind === 'p' && now() - (G.talkT || 0) > .9){ G.talkT = now(); talkPed(pd.o); return; }     // แตะครั้งแรก = คุย · แตะซ้ำเร็วๆ = ต่อย
+  if (Z().safe){ SFX.swing(0); say('เขตปลอดภัย ต่อสู้ไม่ได้', 'low'); return; }
+  if (G.atkCd > 0) return;
+  const isKick = kind === 'k', t = now();
+  G.combo = G.combo.filter(c => t - c.t < 1.1); G.combo.push({k:kind, t});
+  const isCombo = isKick && G.combo.map(c => c.k).join('').endsWith('ppk');
+  if (!useSta(isCombo ? 14 : COST[kind])) return;
+  if (isCombo) G.combo = [];
+  const range = isCombo ? 2.6 : isKick ? 2.1 : 1.7;
+  const cone = (isCombo ? 70 : 50) * Math.PI/180;
+  let hits = inCone(range, cone);
+  if (!hits.length){
+    const any = inCone(range, Math.PI);
+    if (any.length){ G.fi = idx8(any[0].world); SFX.turn(Math.sign(any[0].rel) || 1); hits = inCone(range, cone); }
+  }
+  G.atkCd = isCombo ? .8 : isKick ? .65 : .32;
+  if (isKick) ME.kiai();
+  if (isCombo){
+    SFX.kickSwing(0); SFX.combo(); say('คอมโบ!', 'low');
+    if (hits.length){ SFX.bigHit(hits[0].rel); vibrate(40); }
+    hits.forEach(h => damageEnemy(h.e, Math.round((14 + P.lvl*2 + atk()) * 2.0), 1.0, true));
+    if (!hits.length) punishWhiff(1.0);
+    return;
+  }
+  if (isKick){ G.kick = { t: .24 }; noise({ dur:.2, vol:.1, f:400, q:1, ft:'bandpass', sweep:2 }); return; }   // เตะต้องง้างก่อน 0.24 วิ
+  SFX.swing(0);
+  const h = hits[0];
+  if (!h){ const ph = pedInCone(1.9); if (ph){ hitPed(ph, Math.round(7 + P.lvl*1.5) + atk()); return; } punishWhiff(.35); return; }
+  SFX.hit(h.rel); vibrate(12); damageEnemy(h.e, Math.round(7 + P.lvl*1.5) + atk(), 0, false);
+}
+/* เตะออกจริงหลังง้าง: ถ้าโดนตีระหว่างง้าง เตะจะถูกยกเลิก */
+function landKick(){
+  SFX.kickSwing(0);
+  let hits = inCone(2.1, 50*Math.PI/180);
+  if (!hits.length){ const any = inCone(2.1, Math.PI); if (any.length){ G.fi = idx8(any[0].world); hits = inCone(2.1, 50*Math.PI/180); } }
+  const h = hits[0];
+  if (!h){ const ph = pedInCone(2.1); if (ph){ hitPed(ph, Math.round(14 + P.lvl*2) + atk()); return; } punishWhiff(.9); return; }
+  SFX.bigHit(h.rel); vibrate(30);
+  // ขัดหมัดตรงได้เฉพาะตอนที่มันเพิ่งเริ่มง้าง (เหลือเวลามากกว่าครึ่ง)
+  const early = h.e.state !== 'windup' || h.e.wt > ATK[h.e.atk].wind * .45;
+  damageEnemy(h.e, 14 + P.lvl*2 + atk(), early ? .7 : 0, true);
+}
+/* ตีลม: ศัตรูที่ยืนวนอยู่ใกล้ๆ จะฉวยจังหวะพุ่งเข้ามาตีทันที */
+function punishWhiff(chance){
+  if (Math.random() > chance || G.token) return;
+  const c = G.enemies.map(e => ({ e, ...relOf(e.x, e.y) })).filter(o => o.e.state === 'stalk' && o.e.stagger <= 0 && o.d < 4.5).sort((a,b) => a.d - b.d)[0];
+  if (!c) return;
+  G.token = c.e; c.e.atk = 'jab'; c.e.state = 'close'; c.e.stateT = 0; c.e.quick = true;
+}
+function stickToWorld(s, f){ const a = face(); return { x: Math.sin(a)*f + Math.cos(a)*s, y: Math.cos(a)*f - Math.sin(a)*s }; }
+function tryMove(mx, my){
+  const S = Z().size;
+  const nx = G.x + mx, ny = G.y + my; let bumped = null;
+  if (nx < .5 || nx > S-.5) bumped = nx < .5 ? 3 : 1;
+  else if (ny < .5 || ny > S-.5) bumped = ny < .5 ? 2 : 0;
+  else if (Z().roads && inBlock(nx, ny)) bumped = 'bldg';
+  if (bumped != null) return { moved:0, bumped };                       // ชนแล้วหยุดนิ่ง ไม่ไถไปตามกำแพง
+  const block = o => Math.hypot(o.x - nx, o.y - ny) < .9 && Math.hypot(o.x - nx, o.y - ny) < Math.hypot(o.x - G.x, o.y - G.y);
+  const bo = G.enemies.find(block) || G.objs.find(o => (o.kind === 'npc' || o.kind === 'ped' || o.kind === 'veh') && block(o));
+  if (bo) return { moved:0, bumped, crowd:bo };
+  const moved = Math.hypot(nx - G.x, ny - G.y);
+  G.x = nx; G.y = ny;
+  return { moved, bumped };
+}
+function dodge(s, f){
+  if (G.dodgeCd > 0) return;
+  if (!Z().safe && !useSta(COST.dodge)) return;
+  G.invuln = .4; G.dodgeCd = .6;
+  const w = stickToWorld(s, f), n = Math.hypot(w.x, w.y) || 1;
+  tryMove(w.x/n*DASH, w.y/n*DASH);
+  G.lastDodge = { t: now(), x: w.x/n, y: w.y/n };
+  SFX.dodge();
+}
+function usePotion(kind, quiet){
+  if (!kind){ kind = P.inv.potion > 0 ? 'potion' : P.inv.bigPotion > 0 ? 'bigPotion' : null; }
+  if (!kind || !P.inv[kind]){ SFX.error(); say('ไม่มียาเหลือ', 'urgent'); return; }
+  if (P.hp >= P.maxHp){ SFX.error(); say('พลังชีวิตเต็มอยู่แล้ว', 'urgent'); return; }
+  P.inv[kind]--; P.hp = Math.min(P.maxHp, P.hp + ITEMS[kind].heal); SFX.drink();
+  say(`ดื่ม${ITEMS[kind].name}. พลังชีวิต ${Math.round(P.hp)} จาก ${P.maxHp}. เหลือ ${P.inv[kind]} ขวด`, 'urgent');
+}
+function scan(){
+  const list = G.enemies.map(e => ({ e, ...relOf(e.x, e.y) })).sort((a,b) => a.d - b.d);
+  list.forEach((o, i) => SFX.scanPing(o.rel, volFor(o.d), i*.18, o.d));
+  let txt = list.length ? `ศัตรู ${list.length} ตัว. ` : (Z().roads ? '' : 'ไม่มีศัตรู. ');
+  txt += list.slice(0,3).map(o => `${o.e.T.name} ${relName(o.rel)} ${cells(o.d)} ช่อง`).join('. ');
+  const things = [...G.objs.map(o => ({ name:o.name, ...relOf(o.x, o.y) })), ...G.drops.map(d => ({ name:(d.name || ITEMS[d.kind].name), ...relOf(d.x, d.y) }))].sort((a,b) => a.d - b.d).slice(0, 3);
+  if (things.length) txt += '. ' + things.map(t => `${t.name} ${relName(t.rel)} ${cells(t.d)} ช่อง`).join('. ');
+  const w = walls().sort((a,b) => a.d - b.d)[0];
+  txt += `. กำแพงใกล้สุด ${relName(wrap(w.ang - face()))} ${cells(w.d)} ช่อง`;
+  say(txt, 'urgent');
+}
+const posText = () => `${Z().roads ? cityInfo(G.x, G.y).text : Z().name}. พิกัด เอ็กซ์ ${Math.round(G.x / walkLv().st)} วาย ${Math.round(G.y / walkLv().st)}. หัน${COMPASS[G.fi]}`;
+function questText(){
+  if (Z().inCity) return missionText();
+  const Q = QUESTS[P.q];
+  if (!Q) return 'ทำภารกิจครบทุกอันแล้ว';
+  if (!P.qActive) return 'ยังไม่ได้รับภารกิจ ไปคุยกับครูมวยที่เมือง';
+  return P.qp >= Q.n ? 'ภารกิจสำเร็จแล้ว กลับไปหาครูมวย' : `ภารกิจ: ${Q.text}. ทำไปแล้ว ${P.qp} จาก ${Q.n}`;
+}
+function status(){
+  say(`พลังชีวิต ${Math.max(0,Math.round(P.hp))} จาก ${P.maxHp}. แรง ${Math.round(G.sta)}. เลเวล ${P.lvl}. อีก ${P.lvl*30 - P.xp} ค่าประสบการณ์จะเลเวลอัพ. เงิน ${P.gold}. อาวุธ ${GEAR[P.weapon].name}. ชุด ${GEAR[P.armor].name}. ${posText()}`, 'urgent');
+}
+function faint(){
+  P.heat = 0;
+  SFX.faint(); vibrate([200,80,200]);
+  const lost = Math.floor(P.gold * .2); P.gold -= lost; P.hp = P.maxHp;
+  if (ZONES[G.zid].inCity) return enterZone('city', 46.5, 46.5, `คุณหมดสติ. เสียเงิน ${lost}. ตื่นขึ้นที่ทางเท้าใกล้จุดเริ่มต้น. `);
+  const h = ZONES.town.npcs.find(n => n.id === 'healer');
+  enterZone('town', h.x, h.y - 2, `คุณหมดสติ. เสียเงิน ${lost}. ตื่นขึ้นที่บ้านหมอยา. `);
+}
+
+/* ============ NPC และบทสนทนา ============ */
+function talk(npc){
+  G.stick = null; SFX.select();
+  if (npc.story) return storyTalk(npc);
+  if (npc.id === 'healer'){
+    P.hp = P.maxHp; save();
+    tone({f:528,dur:.6,vol:.15}); tone({f:792,dur:.8,vol:.12,delay:.15});
+    say('หมอยา: รักษาให้แล้วนะ พลังชีวิตเต็ม. เกมถูกบันทึกแล้ว.', 'urgent');
+    return;
+  }
+  if (npc.id === 'shop') return openShop();
+  if (npc.id === 'master') return masterTalk();
+}
+function openShop(){
+  const items = [
+    ...Object.entries(ITEMS).map(([k, it]) => ({ label: () => `${it.name} ราคา ${it.price}. มีอยู่ ${P.inv[k]}`, act: () => buy(k) })),
+    { label: () => `กระสุนปืน 12 นัด ราคา 25. มีอยู่ ${P.ammo || 0}`, act: () => { if (P.gold < 25){ SFX.error(); say(`เงินไม่พอ. มี ${P.gold}`, 'urgent'); return; } P.gold -= 25; P.ammo = (P.ammo || 0) + 12; SFX.coin(); say(`ซื้อกระสุน 12 นัด รวม ${P.ammo}. เงินเหลือ ${P.gold}`, 'urgent'); save(); } },
+    ...Object.entries(GEAR).filter(([,g]) => g.price > 0).map(([k, g]) => ({
+      label: () => `${g.name}. ${g.slot === 'weapon' ? `พลังโจมตี บวก ${g.atk}` : `ป้องกัน ${g.def}`}. ${P.owned.includes(k) ? 'มีแล้ว' : `ราคา ${g.price}`}`,
+      act: () => buy(k) })),
+    { label: 'ออกจากร้าน', act: closeList }
+  ];
+  openList('ร้านค้า', items, closeList, `เงิน ${P.gold}. `, true);
+}
+function buy(k){
+  const it = ITEMS[k] || GEAR[k];
+  if (GEAR[k] && P.owned.includes(k)){ SFX.error(); say('มีอยู่แล้ว ใส่ได้ที่เมนูอุปกรณ์', 'urgent'); return; }
+  if (P.gold < it.price){ SFX.error(); say(`เงินไม่พอ. มี ${P.gold} ต้องใช้ ${it.price}`, 'urgent'); return; }
+  P.gold -= it.price; SFX.coin();
+  if (ITEMS[k]){ P.inv[k]++; say(`ซื้อ${it.name}แล้ว. มี ${P.inv[k]}. เงินเหลือ ${P.gold}`, 'urgent'); }
+  else { P.owned.push(k); P[it.slot] = k; SFX.equip(); say(`ซื้อและสวม${it.name}แล้ว. เงินเหลือ ${P.gold}`, 'urgent'); }
+  save();
+}
+function masterTalk(){
+  const Q = QUESTS[P.q];
+  if (!Q){ say('ครูมวย: เจ้าล้มหัวหน้าแก๊งได้แล้ว เมืองนี้ปลอดภัยเพราะเจ้า. ฝึกต่อไปนะ.', 'urgent'); return; }
+  if (P.qActive && P.qp >= Q.n){
+    P.gold += Q.gold; Object.entries(Q.items || {}).forEach(([k, n]) => P.inv[k] += n);
+    P.q++; P.qActive = false; P.qp = 0; SFX.quest();
+    let txt = `ครูมวย: เก่งมาก! รางวัล เงิน ${Q.gold}`;
+    if (Q.items) txt += ` และ${Object.entries(Q.items).map(([k,n]) => `${ITEMS[k].name} ${n} ขวด`).join(' ')}`;
+    say(txt + '.', 'urgent'); gainXp(Q.xp); save();
+    if (P.q >= QUESTS.length) say('นี่คือภารกิจสุดท้ายแล้ว ขอบคุณที่ช่วยเมืองนี้.', 'normal');
+    return;
+  }
+  if (P.qActive){ say(`ครูมวย: ${questText()}.`, 'urgent'); return; }
+  openList('ครูมวย', [
+    { label: `รับภารกิจ: ${Q.text}. รางวัลเงิน ${Q.gold}`, act: () => { P.qActive = true; P.qp = 0; SFX.quest(); save(); closeList(); say(`รับภารกิจแล้ว: ${Q.text}`, 'urgent'); } },
+    { label: 'ไว้ทีหลัง', act: closeList }
+  ], closeList, 'มีงานให้ทำ อยากรับไหม. ', true);
+}
+
+/* ============ เมนูรายการ (ใช้ร่วมกันทุกเมนู) ============
+   ปัดซ้าย/ขวา = เลื่อน, แตะ = เลือก, ปัดขึ้น = ฟังซ้ำ, สองนิ้วปัดลง = ย้อนกลับ */
+let L = null;
+const lab = it => typeof it.label === 'function' ? it.label() : it.label;
+const listItemText = () => `${lab(L.items[L.idx])}. ${L.idx+1} จาก ${L.items.length}`;
+function openList(title, items, back, intro='', inGame=false, pri='urgent'){
+  if (G && inGame){ G.enemies.concat(G.objs, G.drops).forEach(o => silence(o.v)); G.wallV.forEach(silence); }
+  mode = 'list'; L = { title, items, idx: 0, back, inGame };
+  say(`${title}. ${intro}${listItemText()}`, pri);
+}
+function closeList(){ SFX.back(); L = null; mode = 'game'; last = now(); say('กลับสู่เกม', 'low'); }
+
+function gameMenu(){
+  G.stick = null; SFX.select();
+  openList('เมนูในเกม', [
+    { label: 'เล่นต่อ', act: closeList },
+    { label: () => `ไอเทม. ยา ${P.inv.potion}. ยาใหญ่ ${P.inv.bigPotion}`, act: itemMenu },
+    { label: () => `อุปกรณ์. ${GEAR[P.weapon].name} และ ${GEAR[P.armor].name}`, act: gearMenu },
+    { label: 'ภารกิจ', act: () => say(questText(), 'urgent') },
+    { label: 'นำทาง', act: navMenu },
+    { label: 'นำทางไปจุดภารกิจ', act: () => { L = null; mode = 'game'; last = now(); navToMission(); } },
+    { label: 'เส้นทางไปจุดหมาย', act: () => { L = null; mode = 'game'; last = now(); routeGuide(); } },
+    { label: () => `ความเร็วเดิน: ${walkLv().n}`, act: () => { store.set('walkLv', (store.get('walkLv', 1) + 1) % WLV.length); say(`ความเร็วเดิน ${walkLv().n}`, 'urgent'); } },
+    { label: () => `โหมดประหยัดเสียง (เครื่องช้า): ${lite() ? 'เปิด' : 'ปิด'}`, act: () => { store.set('lite', !lite()); if (lite()) trimLite(); say(`โหมดประหยัดเสียง ${lite() ? 'เปิด ลดคนเดินถนนและรถ' : 'ปิด จะมีผลเมื่อเข้าเมืองรอบหน้า'}`, 'urgent'); } },
+    { label: 'บอกเวลา', act: () => { L = null; mode = 'game'; last = now(); say(timeText(), 'urgent'); } },
+    { label: 'เรดาร์รอบตัว', act: () => { L = null; mode = 'game'; last = now(); radar(); } },
+    { label: 'ตั้งค่าท่าทาง', act: () => gestureMenu(true) },
+    { label: 'โรงเรียนสอนขับรถ หกบท', act: startSchool },
+    { label: 'คู่มือ', act: () => helpMenu(true) },
+    { label: () => `ผู้ช่วยขับ: ${P.assist === false ? 'ปิด' : 'เปิด'}`, act: () => { P.assist = P.assist === false; save(); say(`ผู้ช่วยขับ ${P.assist ? 'เปิด' : 'ปิด'}`, 'urgent'); } },
+    { label: 'สถานะตัวละคร', act: status },
+    { label: 'บันทึกและกลับเมนูหลัก', act: () => { save(); quitToMenu(); } }
+  ], closeList, 'ปัดซ้ายขวาเพื่อเลือก แตะเพื่อตกลง. ', true);
+}
+function itemMenu(){
+  openList('ไอเทม', [
+    ...Object.entries(ITEMS).map(([k, it]) => ({ label: () => `${it.name}. ฟื้นพลัง ${it.heal}. มี ${P.inv[k]} ขวด`, act: () => usePotion(k) })),
+    { label: 'ย้อนกลับ', act: gameMenu }
+  ], gameMenu, 'แตะเพื่อใช้. ', true);
+}
+function gearMenu(){
+  openList('อุปกรณ์', [
+    ...P.owned.map(k => ({ label: () => `${GEAR[k].name}${P[GEAR[k].slot] === k ? ' กำลังสวมอยู่' : ''}`,
+      act: () => { P[GEAR[k].slot] = k; SFX.equip(); save(); say(`สวม${GEAR[k].name}แล้ว`, 'urgent'); } })),
+    { label: 'ย้อนกลับ', act: gameMenu }
+  ], gameMenu, 'แตะเพื่อสวมใส่. ', true);
+}
+function navMenu(){
+  const targets = [...(Z().roads ? ROADS.flatMap(ry => ROADS.map(rx => ({ name:`${(PLACES.find(q => q.x === rx && q.y === ry) || { n:'สี่แยก' }).n} (${HNAME[ry]} ตัด${VNAME[rx]})`, x:rx, y:ry, route:true }))) : []), ...G.objs.filter(o => o.kind !== 'ped' && o.kind !== 'veh').map(o => ({ name:o.name, x:o.x, y:o.y })), ...G.drops.map(d => ({ name:(d.name || ITEMS[d.kind].name), x:d.x, y:d.y }))];
+  openList('นำทาง', [
+    ...targets.map(t => ({ label: () => { const r = relOf(t.x, t.y); return `${t.name}. ${relName(r.rel)} ${cells(r.d)} ช่อง`; },
+      act: () => { G.beacon = t; G.beaconT = 0; SFX.select(); L = null; mode = 'game'; last = now();
+        const r = relOf(t.x, t.y); say(`นำทางไป${t.name}. อยู่${relName(r.rel)} ${cells(r.d)} ช่อง. ฟังเสียงติ๊ด เสียงสูงแปลว่าหันถูกทางแล้ว`, 'urgent'); } })),
+    { label: () => G.beacon ? 'ยกเลิกการนำทาง' : 'ย้อนกลับ', act: () => { if (G.beacon){ G.beacon = null; say('ยกเลิกการนำทางแล้ว', 'urgent'); } else gameMenu(); } }
+  ], gameMenu, '', true);
+}
+
+/* ============ เมนูหลัก ============ */
+const HELP = [
+  'เมืองมืด. ทางเท้ามีเสียงก้าวแหลมแห้ง ถนนมีเสียงก้าวทุ้มทึบกว่า. เสียงฮัมข้างตัวคือตึก แปลว่ายังอยู่บนทางเท้า. คนเดินถนนมีเสียงเดินและเสียงพึมพำ แตะครึ่งบนเมื่ออยู่ใกล้เพื่อคุย. เลือกนำทางไปสี่แยกได้ เสียงติ๊ดจะพาไปตามถนน ไม่ใช่เส้นตรง.',
+  'ยานพาหนะ. เสียงติ๊กๆ ข้างทางคือรถหรือมอเตอร์ไซค์ที่จอดไฟฉุกเฉิน แตะครึ่งบนเมื่ออยู่ใกล้เพื่อขึ้น. รถที่วิ่งอยู่ ให้ไปยืนขวางหน้า รถจะหยุดและบีบแตร แล้วแตะครึ่งบนเพื่อดึงคนขับลงแล้วแย่งรถ.',
+  'ขับรถ. ลากนิ้วขึ้นเร่ง ลากลงเบรก แล้วถอยหลัง ลากเฉียงเพื่อเลี้ยว. ครึ่งบนปัดซ้ายหรือขวา คือขอเลี้ยวที่สี่แยกหน้า รถจะชะลอแล้วเลี้ยวให้เอง เสียงติ๊กๆ ข้างซ้ายหรือขวาคือไฟเลี้ยว. แตะครึ่งบน บีบแตร. แตะค้างครึ่งบน ฟังสรุปถนนข้างหน้า. สองนิ้วปัดขึ้น ลงจากรถ. ปัดเร็วครึ่งล่าง เบรกมือ.',
+  'ใกล้สี่แยกจะมีเสียงปิ๊งจากทางสี่แยก เสียงสูงคือไฟเขียว เสียงต่ำหยาบคือไฟแดง. รถอื่นหยุดตามไฟแดง ฝ่าไฟแดงอาจชนรถที่ตัดหน้า. เสียงบี๊บถี่ขึ้นแปลว่าข้างหน้ามีรถหรือคน ทิศของเสียงบอกว่าอยู่ซ้ายหรือขวา และผู้ช่วยขับจะเบรกฉุกเฉินให้. เสียงเครื่องยนต์ของคุณเลื่อนซ้ายขวาตามตำแหน่งในเลน. ในเมนูในเกมปิดผู้ช่วยขับได้ถ้าอยากขับเองทั้งหมด.',
+  'วิธีเล่น. เกมนี้มองจากด้านบน เดินได้ทั้งหน้า หลัง ซ้าย ขวา. ใส่หูฟังจะดีที่สุด.',
+  'หน้าจอแบ่งเป็นสองครึ่ง. ครึ่งล่างใช้เดิน. ครึ่งบนใช้หันตัว ต่อสู้ และคุย.',
+  'ครึ่งล่าง. แตะค้างแล้วลากขึ้น เดินหน้า. ลากลง ถอยหลัง. ลากซ้ายหรือขวา เดินเบี่ยง. ยกนิ้วเพื่อหยุด. เดินหนึ่งวินาทีได้เกือบสี่ช่อง. เสียงเท้าหนึ่งครั้ง เท่ากับหนึ่งช่อง.',
+  'ครึ่งล่าง ปัดเร็วแล้วปล่อย คือพุ่งหลบ. แตะครั้งเดียว บอกพิกัด.',
+  'ครึ่งบน. ปัดซ้ายหรือขวา หัน 45 องศา. ปัดลง กลับหลังหัน. แตะ คือต่อย หรือคุยถ้าอยู่ใกล้คน. ปัดขึ้น คือเตะ. แตะค้าง คือสแกนรอบตัว.',
+  'สองนิ้ว. แตะ ฟังสถานะ. ปัดขึ้น ดื่มยา. ปัดลง เปิดเมนูในเกม ซึ่งมีไอเทม อุปกรณ์ ภารกิจ และนำทาง.',
+  'เสียงที่ควรรู้. เสียงทึบแปลว่าอยู่ข้างหลัง. ศัตรูมีเสียงคำราม. เสียงหวีดแหลมขึ้นเรื่อยๆ คือศัตรูกำลังง้างตี ให้พุ่งหลบ. ประตูมีเสียงวิ้งๆ. ร้านค้ามีเสียงกระดิ่ง. หมอยามีเสียงนุ่ม. ครูมวยมีเสียงต่ำ. ยาที่หล่นมีเสียงใสๆ. ใกล้กำแพงจะได้ยินเสียงฮัม. เสียงที่อยู่ไกลจะก้องและทึบ เสียงที่อยู่ใกล้จะชัดและทุ้มหนา. ได้ยินเสียงคลิกเบาๆ แปลว่าศัตรูอยู่ข้างหน้าในระยะต่อยพอดี. ฝึกฟังทิศได้ที่ห้องทดสอบเสียงในเมนูหลัก.',
+  'การต่อสู้. ศัตรูจะไม่เดินเข้ามาให้ตีเฉยๆ แต่จะยืนวนรอบตัวคุณ แล้วร้องบอกท่าก่อนตี. ฟังเสียงร้องให้ออก.',
+  'ร้อง ฮึ สั้นๆ คือหมัดตรง หลบทางไหนก็ได้ หรือเตะขัดจังหวะ แต่ต้องเตะทันทีที่ได้ยิน เพราะเตะต้องง้างก่อนนิดหนึ่ง.',
+  'ร้อง ฮึบ อ๊าา ยาว พร้อมเสียงต่ำ คือเตะกวาด ขัดจังหวะไม่ได้ ต้องปัดหลบถอยหลังเท่านั้น.',
+  'ร้อง เฮ้ยยย เสียงสูงขึ้น พร้อมเสียงเท้าวิ่งเร็วขึ้น คือพุ่งชนจากระยะไกล ต้องปัดหลบไปด้านข้างเท่านั้น.',
+  'คำรามยาว โฮ่ออ พร้อมเสียงพื้นสั่น คือทุบหนัก ขัดจังหวะไม่ได้ ต้องหลบอย่างเดียว.',
+  'ร้อง ฮึ่ม เบาๆ คือตั้งการ์ด. ต่อยไม่เข้าและจะโดนสวน ต้องเตะเพื่อทำลายการ์ด.',
+  'หลบทันศัตรูจะเสียหลัก ตีตอนนั้นแรงขึ้นครึ่งเท่า. ศัตรูที่ยืนวนอยู่มักถอยหลบได้ ตีให้โดนต้องตีตอนมันเข้ามาตี ตอนมันตีพลาด หรือตอนเสียหลัก. ตีลมบ่อยๆ ศัตรูจะฉวยจังหวะเข้ามาตี.',
+  'แรง. ต่อย เตะ และหลบ ใช้แรง. ได้ยินเสียงหอบ แปลว่าแรงใกล้หมด ให้หยุดสักครู่. คอมโบ ต่อย ต่อย เตะ ติดกันเร็วๆ.',
+  'ฟังเสียงท่าทั้งหมดได้ที่ห้องทดสอบเสียงในเมนูหลัก.',
+  'เริ่มต้นที่เมือง ไปคุยกับครูมวยเพื่อรับภารกิจ. ประตูทางใต้ของเมืองไปทุ่งร้าง. ถ้าหมดสติ จะฟื้นที่เมืองและเสียเงินบางส่วน.',
+  'แตะหน้าจอเพื่อกลับเมนู. ปัดขึ้นเพื่อฟังใหม่.'
+].join(' ');
+
+function mainMenu(pri='urgent'){
+  const sv = store.get('save', null);
+  const items = [];
+  if (sv) items.push({ label: `เล่นต่อ. เลเวล ${sv.lvl} ที่${ZONES[sv.zone] ? ZONES[sv.zone].name : 'เมือง'}`, act: () => loadGame(sv) });
+  items.push({ label: 'เริ่มเกมใหม่', act: () => sv ? openList('ยืนยัน', [
+      { label: 'ยกเลิก', act: mainMenu },
+      { label: 'ลบเซฟเดิมแล้วเริ่มใหม่', act: () => { store.del('save'); loadGame(freshProfile(), true); } }
+    ], mainMenu, 'เซฟเดิมจะหายไป. ') : loadGame(freshProfile(), true) });
+  items.push({ label: 'ฝึกท่าทาง', act: () => { mode = 'practice'; L = null; say('โหมดฝึกท่าทาง. ลองทำท่าใดก็ได้ ระบบจะบอกชื่อท่า. สองนิ้วปัดลงเพื่อกลับเมนู', 'urgent'); } });
+  items.push({ label: 'ตั้งค่าท่าทาง', act: () => gestureMenu(false) });
+  items.push({ label: 'คู่มือ', act: () => helpMenu(false) });
+  items.push({ label: 'ห้องทดสอบเสียง', act: soundRoom });
+  items.push({ label: () => `โหมดเสียง: ${modeName()}`, act: toggleMode });
+  items.push({ label: () => `ความเร็วเสียงพูด ระดับ ${rateIdx+1} จาก ${RATES.length}`, act: () => {
+      rateIdx = (rateIdx + 1) % RATES.length; store.set('rate', rateIdx); say(listItemText(), 'urgent'); } });
+  setAmbient({ ft:'lowpass', f:260, g:.03 }); setReverb({ len:1.0, decay:3, level:.2 });
+  openList('เมนูหลัก', items, null, 'ปัดซ้ายขวาเพื่อเลือก แตะเพื่อตกลง. ', false, pri);
+}
+/* ============ ห้องทดสอบเสียง ============ */
+/* ============ คู่มือ: แยกหมวด ปัดเลือก แตะฟังทีละหัวข้อสั้นๆ ============ */
+const HELPDOC = [
+  { t:'เริ่มต้น', items:[
+    ['หน้าจอ', 'แบ่งสองครึ่ง ครึ่งล่างใช้เดินหรือขับ ครึ่งบนใช้หัน ต่อสู้ และคุย. ใส่หูฟังจะดีที่สุด.'],
+    ['ท่าทางครึ่งบน', 'แตะคือคุยหรือต่อย. ปัดขึ้นคือเตะ. ปัดซ้ายขวาคือหัน. ปัดลงคือกลับหลัง. แตะค้างคือสแกนรอบตัว.'],
+    ['ท่าทางสองนิ้ว', 'แตะคือฟังสถานะ. ปัดขึ้นคือดื่มยา หรือลงจากรถ. ปัดลงคือเปิดเมนู.'],
+    ['เมนูในเกม', 'สองนิ้วปัดลง มีไอเทม อุปกรณ์ ภารกิจ นำทาง คู่มือ และผู้ช่วยขับ.'] ] },
+  { t:'เมืองและทางเดิน', items:[
+    ['ประตูและทิศ', 'ทางเข้าสถานที่คือประตูอยู่ชิดแนวผนังตึก ฟังเสียงประตู เดินไปใกล้ๆ แล้วแตะครึ่งบน เหมือนแตะคุย เพื่อเปิดประตูเข้าหรือออก. ทิศที่หันอยู่ไม่เปลี่ยน ตอนเข้าหรือออกสถานที่. การเดินเลือกทิศใกล้สุดใน 8 ทิศจากทิศที่หันอยู่.'],
+    ['ทางเท้ากับถนน', 'ทางเท้ามีเสียงก้าวแหลมแห้ง ถนนมีเสียงก้าวทุ้มทึบ. เกมพูดชื่อถนนเมื่อเปลี่ยนที่.'],
+    ['ตึก', 'ตึกอยู่สองข้างทางและทะลุไม่ได้. เสียงฮัมข้างตัวคือตึก แปลว่ายังอยู่บนทางเท้า.'],
+    ['นำทาง', 'เปิดเมนู เลือกนำทาง แล้วตามเสียงติ๊ด เสียงสูงแปลว่าหันถูกทาง. เสียงจะพาไปตามถนน ไม่ใช่เส้นตรง.'],
+    ['สถานที่', 'ธนาคาร อู่ซ่อมรถ โรงพยาบาล ตลาด สถานีตำรวจ และสวน อยู่ตามสี่แยก เลือกนำทางได้ตามชื่อ.'],
+    ['ก้าวและช่อง', 'หนึ่งช่องที่เกมบอก เท่ากับหนึ่งก้าวเดิน. ถ้าเกมบอกว่าอีก 40 ช่อง คือเดิน 40 ก้าว. ปรับความเร็วเดินได้ในเมนู.'],
+    ['ตลาดและหมอ', 'ตลาดกลางเมืองมีประตูให้เข้า ข้างในมีพ่อค้าขายยา เกราะ อาวุธ และกระสุน. หมอยาอยู่ที่ล็อบบี้โรงพยาบาล รักษาให้เลือดเต็มและบันทึกเกม.'] ] },
+  { t:'ขับรถ', items:[
+    ['ขึ้นรถ', 'ได้ยินเสียงติ๊กๆ ข้างทาง คือรถหรือมอเตอร์ไซค์ที่จอดไฟฉุกเฉิน เดินไปใกล้ๆ แล้วแตะครึ่งบน.'],
+    ['แย่งรถ', 'รถที่วิ่งอยู่ ให้ไปยืนขวางหน้า รถจะหยุดและบีบแตร แล้วแตะครึ่งบนเพื่อดึงคนขับลง. หรือรอรถติดไฟแดงก็ได้.'],
+    ['เร่งและเบรก', 'ครึ่งล่าง ลากนิ้วขึ้นคือเร่ง. ลากลงคือเบรก และถ้าหยุดแล้วลากต่อคือถอยหลัง. ปล่อยนิ้วคือปล่อยคันเร่ง.'],
+    ['เลี้ยว', 'ลากนิ้วเฉียงซ้ายหรือขวาเพื่อเลี้ยวเอง. หรือก่อนถึงแยก ปัดซ้ายหรือขวาครึ่งบน รถจะชะลอแล้วเลี้ยวให้.'],
+    ['เสียงบอกทาง', 'เสียงเครื่องยนต์เลื่อนซ้ายขวาตามตำแหน่งในเลน. ใกล้สี่แยกมีเสียงปิ๊ง สูงคือไฟเขียว ต่ำหยาบคือไฟแดง. บี๊บถี่ขึ้นคือมีของขวางข้างหน้า.'],
+    ['ผู้ช่วยขับ', 'ช่วยเข้าเลนและเบรกฉุกเฉินให้. ปิดได้ในเมนูถ้าอยากขับเอง.'],
+    ['ลงรถ', 'หยุดรถก่อน แล้วสองนิ้วปัดขึ้น. แตะค้างครึ่งบนขณะขับ ฟังสรุปถนนข้างหน้า.'],
+    ['ทางตัน', 'ถนนสุดที่ขอบเมือง เกมเตือนล่วงหน้าและเบรกให้เอง. ให้ลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ.'],
+    ['กลับรถ', 'ปัดลงครึ่งบนตอนรถช้าหรือหยุด รถจะหมุนกลับทิศ แล้วขับไปอีกฝั่งของถนน.'],
+    ['หลังเลี้ยว', 'เลี้ยวเสร็จเกมบอกว่ามุ่งหน้าทิศไหน และเมื่อเข้าถนนใหม่จะบอกชื่อถนน. ถ้าอยากรู้อีก แตะค้างครึ่งบน.'] ] },
+  { t:'ชนและรถพัง', items:[
+    ['ชน', 'ชนกำแพงจะดังตูมครั้งเดียวแล้วเงียบ รถหยุด. ชนเร็วมากเสียพลังชีวิตมาก. มอเตอร์ไซค์ชนแรงจะตกรถ.'],
+    ['ควันและไฟไหม้', 'ควันขึ้นแปลว่ารถเสียหายหนัก. เสียงฟ่อๆ. ถ้ารถพังอาจไฟไหม้ ได้ยินเสียงเปรี๊ยะๆ ให้ลงแล้วถอยห่าง.'],
+    ['ระเบิด', 'รถไฟไหม้ทิ้งไว้จะระเบิด ทำร้ายคนและรถรอบๆ. รถพังส่วนใหญ่ไม่ระเบิด.'] ] },
+  { t:'ต่อสู้และผู้คน', items:[
+    ['ทำร้ายคน', 'เตะคือปัดขึ้นครึ่งบน. ต่อยคือแตะซ้ำเร็วๆ ใกล้ตัวคน. แตะครั้งเดียวคือคุย.'],
+    ['ใครสู้ตอบ', 'ลุง ป้า นักท่องเที่ยว พนักงานออฟฟิศ จะวิ่งหนีและคนอื่นแถวนั้นตื่นตกใจ. หนุ่มห้าวสู้กลับ. ยามสู้กลับและทนกว่า.'],
+    ['ท่าโจมตีของคู่ต่อสู้', 'ร้อง ฮึ สั้นคือหมัดตรง หลบทางไหนก็ได้. ร้องยาวต่ำคือเตะกวาด ต้องถอยหลบ. เสียงสูงพุ่งคือพุ่งชน ต้องหลบข้าง. ก่อนตีจะร้องบอกเสมอ.'],
+    ['แรง', 'ต่อย เตะ หลบ ใช้แรง. ได้ยินเสียงหอบคือแรงใกล้หมด ให้หยุดพัก.'],
+    ['อาวุธ', 'ยามทิ้งกระบอง คนถือมีดทิ้งมีด คนถือปืนทิ้งปืนกับกระสุน. ล้มแล้วเดินไปเก็บของที่หล่น. ปืนต้องสวมที่เมนูอุปกรณ์ แล้วแตะครึ่งบนเพื่อยิงตามทิศที่หัน ใช้กระสุนทีละนัด.'],
+    ['คนถือปืน', 'ได้ยินเสียงแกร๊กสองครั้งคือขึ้นลำ ให้ปัดหลบด้านข้างทันที ก่อนที่จะยิง.'],
+    ['เสียงร้อง', 'คนที่โดนทำร้ายจะร้องเจ็บ วิ่งหนีพร้อมกรีดร้องเป็นระยะ และร้องครั้งสุดท้ายตอนล้ม.'],
+    ['ตำรวจและระดับความร้อน', 'ทำร้ายคน ปล้นรถ ยิงปืนใกล้คนอื่น หรือรถชนคน ตำรวจจะรู้ ระดับความร้อนนับเป็นดาว ยิ่งมากยิ่งมีตำรวจตามมาก และมีตำรวจถือปืน. ได้ยินเสียงไซเรนบอกทิศที่ตำรวจมา. หนีให้ไกลหรือซ่อนตัวสักพัก ดาวจะลดเอง. สู้ก็ได้ แต่ล้มตำรวจเพิ่มดาว.'] ] },
+  { t:'ภารกิจและเนื้อเรื่อง', items:[
+    ['เนื้อเรื่อง', 'เกมมีเรื่องราวเป็นตอน ไม่มีใครบอกว่าต้องเริ่มตรงไหน. ลองเดินสำรวจ ฟังเสียงแปลกๆ และคุยกับผู้คน.'],
+    ['ดูภารกิจ', 'เมนูในเกม เลือกภารกิจ หรือปัดขึ้นแล้วไปซ้าย. เมนูนำทางพาไปจุดหมายได้.'],
+    ['โรงพยาบาล', 'เดินเข้าประตูโรงพยาบาล ข้างในมีสามชั้น. แตะครึ่งบนใกล้ลิฟต์เพื่อเลือกชั้น. ฟังเสียงปี๊บๆ ของเครื่องวัดชีพจรเพื่อหาห้อง.'],
+    ['ธนาคารและสวน', 'ธนาคารกับสวนสาธารณะมีประตูให้เดินเข้า ฟังเสียงประตู. ในธนาคารมีห้องนิรภัย ในสวนมีลุงชัยกับศาลาดนตรี แตะครึ่งบนใกล้ๆ เพื่อใช้.'] ] }
+];
+/* ============ ท่าทางเพิ่มเติม + ตั้งค่าได้ ============ */
+const GNAME = {
+  sh_DR:'ปัดลงแล้วไปขวา เหมือนตัว L', sh_DL:'ปัดลงแล้วไปซ้าย ตัว L กลับด้าน', sh_UR:'ปัดขึ้นแล้วไปขวา', sh_UL:'ปัดขึ้นแล้วไปซ้าย ตัว L กลับหัว',
+  sh_RD:'ปัดขวาแล้วลง', sh_RU:'ปัดขวาแล้วขึ้น', sh_LD:'ปัดซ้ายแล้วลง', sh_LU:'ปัดซ้ายแล้วขึ้น',
+  twoL:'สองนิ้วปัดซ้าย', twoR:'สองนิ้วปัดขวา', twoDbl:'สองนิ้วแตะสองครั้ง', twoHold:'สองนิ้วแตะค้าง',
+  threeTap:'สามนิ้วแตะ', threeUp:'สามนิ้วปัดขึ้น', threeDown:'สามนิ้วปัดลง', threeL:'สามนิ้วปัดซ้าย', threeR:'สามนิ้วปัดขวา', threeHold:'สามนิ้วแตะค้าง'
+};
+const GLIST = Object.keys(GNAME);
+const ACTIONS = {
+  none:      ['ไม่ทำอะไร', () => {}],
+  guide:     ['บอกเส้นทางไปจุดหมาย', () => routeGuide()],
+  radar:     ['เรดาร์ ฟังสิ่งรอบตัว', () => radar()],
+  navMission:['เริ่มเสียงนำทางไปจุดภารกิจ', () => navToMission()],
+  navStop:   ['ยกเลิกเสียงนำทาง', () => { G.beacon = null; say('ยกเลิกการนำทางแล้ว', 'urgent'); }],
+  navMenu:   ['เปิดเมนูนำทาง', () => navMenu()],
+  mission:   ['ฟังภารกิจ', () => say(questText(), 'urgent')],
+  pos:       ['บอกตำแหน่งและถนน', () => say(posText(), 'urgent')],
+  status:    ['สถานะตัวละคร', () => status()],
+  drink:     ['ดื่มยา', () => usePotion()],
+  veh:       ['ขึ้นหรือลงรถ', () => { if (G.veh) exitVeh(); else { const n = nearVeh(3.5); if (n) boardVeh(n.o); else say('ไม่มีรถอยู่ใกล้ๆ', 'urgent'); } }],
+  horn:      ['บีบแตร', () => { if (G.veh) honk(G.veh); else say('ต้องอยู่ในรถ', 'urgent'); }],
+  sigL:      ['ขอเลี้ยวซ้ายที่แยกหน้า', () => G.veh ? driveGesture('turnL') : say('ใช้ได้ตอนขับรถ', 'urgent')],
+  sigR:      ['ขอเลี้ยวขวาที่แยกหน้า', () => G.veh ? driveGesture('turnR') : say('ใช้ได้ตอนขับรถ', 'urgent')],
+  speed:     ['ความเร็วและสถานะรถ', () => G.veh ? driveGesture('twoTap') : status()],
+  road:      ['สรุปถนนข้างหน้า', () => G.veh ? driveScan() : scan()],
+  assist:    ['เปิดหรือปิดผู้ช่วยขับ', () => { P.assist = P.assist === false; save(); say(`ผู้ช่วยขับ ${P.assist ? 'เปิด' : 'ปิด'}`, 'urgent'); }],
+  turnL:     ['หันซ้าย', () => turn(-1)],
+  turnR:     ['หันขวา', () => turn(1)],
+  about:     ['กลับหลังหัน', () => aboutFace()],
+  time:      ['บอกเวลา', () => say(timeText(), 'urgent')],
+  help:      ['เปิดคู่มือ', () => helpMenu(true)]
+};
+const DEFAULT_BINDS = { sh_DR:'guide', sh_UR:'radar', sh_DL:'navMission', sh_UL:'mission', sh_RD:'veh', sh_LD:'drink', sh_RU:'pos', sh_LU:'assist',
+  twoL:'mission', twoR:'guide', twoDbl:'radar', twoHold:'help', threeTap:'navMenu', threeUp:'veh', threeDown:'navStop', threeL:'sigL', threeR:'sigR', threeHold:'speed' };
+const bindOf = g => { const b = (store.get('binds', null) || {})[g]; return ACTIONS[b] ? b : DEFAULT_BINDS[g]; };
+function runBind(g){ const k = bindOf(g); SFX.tick(); try { ACTIONS[k][1](); } catch(e){} }
+function gestureMenu(inGame){
+  const back = () => inGame ? gameMenu() : mainMenu();
+  openList('ตั้งค่าท่าทาง', [
+    ...GLIST.map(g => ({ label: () => `${GNAME[g]}. ${ACTIONS[bindOf(g)][0]}`, act: () => pickAction(g, inGame) })),
+    { label: 'คืนค่าท่าทางเริ่มต้นทั้งหมด', act: () => { store.del('binds'); say('คืนค่าเริ่มต้นแล้ว', 'urgent'); } },
+    { label: 'ย้อนกลับ', act: back }
+  ], back, 'แตะเพื่อเปลี่ยนว่าท่านั้นทำอะไร. ลองท่าจริงได้ที่โหมดฝึกท่าทาง. ', inGame);
+}
+function pickAction(g, inGame){
+  openList(GNAME[g], [
+    ...Object.entries(ACTIONS).map(([k, a]) => ({ label: a[0], act: () => { const b = store.get('binds', null) || {}; b[g] = k; store.set('binds', b); SFX.select(); gestureMenu(inGame); say(`ตั้งแล้ว ${GNAME[g]} คือ ${a[0]}`, 'urgent'); } })),
+    { label: 'ย้อนกลับ', act: () => gestureMenu(inGame) }
+  ], () => gestureMenu(inGame), 'เลือกสิ่งที่อยากให้ท่านี้ทำ. ', inGame);
+}
+/* ============ นำทาง: บอกเส้นทางเป็นคำพูด + เรดาร์ ============ */
+const COMP4 = a => ['ทิศเหนือ', 'ทิศตะวันออก', 'ทิศใต้', 'ทิศตะวันตก'][((Math.round(a/(Math.PI/2)) % 4) + 4) % 4];
+function curTarget(){
+  if (G.beacon) return { n:G.beacon.name, x:G.beacon.x, y:G.beacon.y };
+  const st = STORY[P.ch || 0]; if (!st || !st.to) return null;
+  const q = placeOf(st.to); return { n:q.n, x:q.x, y:q.y };
+}
+function navToMission(){
+  const st = STORY[P.ch || 0]; if (!st || !st.to) return say(st ? 'ยังไม่มีเป้าหมายให้นำทาง ลองเดินสำรวจและคุยกับผู้คน' : 'ตอนที่ 1 จบแล้ว', 'urgent');
+  const q = placeOf(st.to); G.beacon = { name:q.n, x:q.x, y:q.y, route:true }; G.beaconT = 0;
+  say(`นำทางไป${q.n}. ฟังเสียงติ๊ด เสียงสูงแปลว่าหันถูกทาง`, 'urgent');
+}
+function routeGuide(){
+  const t = curTarget(); if (!t) return say('ยังไม่มีเป้าหมาย. เลือกนำทางจากเมนู', 'urgent');
+  if (Math.hypot(t.x - G.x, t.y - G.y) < 10) return say(`ถึงบริเวณ${t.n}แล้ว`, 'urgent');
+  const w = guidePoint(t), ang = (x1, y1, x2, y2) => Math.atan2(x2 - x1, y2 - y1);
+  const a1 = ang(G.x, G.y, w.x, w.y), l1 = Math.hypot(w.x - G.x, w.y - G.y), r1 = relOf(w.x, w.y);
+  let txt = `ไป${t.n}. ไปทาง${COMP4(a1)} ตาม${Math.abs(Math.sin(a1)) > .7 ? HNAME[nearRoad(G.y)] : VNAME[nearRoad(G.x)]} อีก ${cells(l1)} ช่อง (ตอนนี้อยู่${relName(r1.rel)})`;
+  if (w !== t){
+    const a2 = ang(w.x, w.y, t.x, t.y), l2 = Math.hypot(t.x - w.x, t.y - w.y);
+    txt += `. ถึงสี่แยก ${HNAME[nearRoad(w.y)]} ตัด${VNAME[nearRoad(w.x)]} แล้วเลี้ยว${wrap(a2 - a1) > 0 ? 'ขวา' : 'ซ้าย'} ไปทาง${COMP4(a2)} ตาม${Math.abs(Math.sin(a2)) > .7 ? HNAME[nearRoad(w.y)] : VNAME[nearRoad(w.x)]} อีก ${cells(l2)} ช่อง ถึง${t.n}`;
+  }
+  say(txt + (G.veh ? '. ก่อนถึงแยก ปัดซ้ายหรือขวาครึ่งบนเพื่อขอเลี้ยว' : ''), 'urgent');
+}
+function radar(){
+  const items = [], add = (name, x, y) => { const r = relOf(x, y); if (r.d < 60) items.push({ name, ...r }); };
+  for (const o of G.objs){ if (o === G.veh) continue; add(o.kind === 'veh' ? (o.wreck ? 'รถพัง' : o.parked ? 'รถจอด' : 'รถวิ่ง') : o.name, o.x, o.y); }
+  G.enemies.forEach(e => add(e.T.name, e.x, e.y));
+  items.sort((a, b) => a.d - b.d); const top = items.slice(0, 5);
+  top.forEach((it, i) => setTimeout(() => SFX.scanPing(it.rel, 1, it.d), i*160));
+  let txt = top.length ? 'รอบตัว ' + top.map(i => `${i.name} ${relName(i.rel)} ${cells(i.d)} ช่อง`).join(', ') : 'รอบตัวโล่ง';
+  const t = curTarget(); if (t){ const r = relOf(t.x, t.y); txt += `. เป้าหมาย ${t.n} อยู่${relName(r.rel)} ${cells(r.d)} ช่อง`; }
+  say(txt, 'urgent');
+}
+/* ============ โรงเรียนสอนขับรถ ============ */
+const SCHOOL = [
+  'บทที่ 1 เร่ง. ลากนิ้วขึ้นค้างที่ครึ่งล่างของจอ ฟังเสียงเครื่องยนต์ดังขึ้นและเปลี่ยนเกียร์ จนรถวิ่งเร็ว.',
+  'บทที่ 2 เบรก. ลากนิ้วลงค้างไว้ จนรถหยุดนิ่ง.',
+  'บทที่ 3 เลี้ยวที่สี่แยก. เร่งไปข้างหน้า มีสี่แยกอยู่ ฟังเสียงปิ๊งจากสี่แยก. ก่อนถึง ปัดนิ้วไปทางขวาที่ครึ่งบนของจอ เพื่อขอเลี้ยวขวา. ได้ยินเสียงติ๊กๆ ที่หูขวาคือไฟเลี้ยว รถจะชะลอแล้วเลี้ยวให้เอง.',
+  'บทที่ 4 รถขวางหน้า. ข้างหน้ามีรถจอดขวางอยู่ เร่งเข้าไป ฟังเสียงบี๊บถี่ขึ้นเรื่อยๆ ทิศของเสียงคือทิศของรถคันนั้น. ผู้ช่วยจะเบรกให้เองจนหยุด.',
+  'บทที่ 5 บีบแตร. แตะครั้งเดียวที่ครึ่งบนของจอ.',
+  'บทที่ 6 ลงจากรถ. สองนิ้วปัดขึ้น.'
+];
+function startSchool(){
+  L = null; mode = 'game'; last = now();
+  G.objs = G.objs.filter(o => { if ((o.kind === 'veh' && o.ai) || o.kind === 'ped'){ stopVoice(o.v); return false; } return true; });
+  if (G.veh) exitVeh(true);
+  G.school = { step:0, t:0, prev:P.assist }; P.assist = true; G.beacon = null;
+  const car = mkVeh('sedan', 37.5, 12, 0, { parked:true }); car.name = 'รถเก๋งสำหรับฝึก'; G.objs.push(car);
+  G.x = 36; G.y = 12; enterVeh(car);
+  setTimeout(() => { if (G.school) say('ยินดีต้อนรับสู่โรงเรียนสอนขับ. ' + SCHOOL[0], 'urgent'); }, 1500);
+}
+function endSchool(){ P.assist = G.school.prev; G.school = null; enterZone('city', 46.5, 46.5, 'จบบทเรียนขับรถ. กลับสู่เมือง. '); }
+function schoolStep(dt){
+  const S = G.school, v = G.veh; S.t += dt; G.clock = S.step < 3 ? 1 : 16;
+  const next = () => { S.step++; S.t = 0; SFX.quest(); if (S.step < SCHOOL.length) setTimeout(() => say('เยี่ยม! ' + SCHOOL[S.step], 'urgent'), 600); };
+  if (S.step >= SCHOOL.length){ if (S.t > 3) endSchool(); return; }
+  if (S.step === 0 && v && v.sp > 8) next();
+  else if (S.step === 1 && v && v.sp < .5){ Object.assign(v, { x:37.5, y:12, h:0, hT:0, sp:0, turning:false, sig:0 }); G.x = v.x; G.y = v.y; next(); }     // กลับไปจุดเริ่มต้นถนน ให้บทต่อไปเริ่มจากที่เดียวกัน
+  else if (S.step === 2 && v && v.sp > 3 && !v.turning && Math.abs(wrap(v.hT - Math.PI/2)) < .1){
+    const b = mkVeh('sedan', v.x + Math.sin(v.h)*45, v.y + Math.cos(v.h)*45, v.h, { parked:true }); b.name = 'รถจอดขวาง'; G.objs.push(b); S.blk = b; next();
+  }
+  else if (S.step === 3 && v && S.blk && v.sp < .5 && Math.hypot(v.x - S.blk.x, v.y - S.blk.y) < 14) next();
+  else if (S.step === 4 && S.horn) next();
+  else if (S.step === 5 && !v){ S.step = SCHOOL.length; S.t = 0; SFX.victory && SFX.victory(); say('จบบทเรียนแล้ว เก่งมาก', 'urgent'); }
+}
+HELPDOC.push(
+  { t:'ท่าทางเพิ่มเติม', items:[
+    ['ตั้งค่าท่าทาง', 'ในเมนู เลือกตั้งค่าท่าทาง เปลี่ยนได้ว่าแต่ละท่าทำอะไร. ลองท่าจริงได้ที่โหมดฝึกท่าทาง ระบบจะบอกชื่อท่าและสิ่งที่ท่านั้นทำ.'],
+    ['ท่ารูปตัว L', 'ปัดครึ่งบนเป็นรูปตัว L ลงแล้วไปขวา หรือขึ้นแล้วไปซ้าย และแบบอื่นรวมแปดท่า. ปัดโค้งหรือเฉียงนิดหน่อยก็ได้.'],
+    ['สองนิ้วและสามนิ้ว', 'สองนิ้วปัดซ้ายขวา แตะสองครั้ง แตะค้าง. สามนิ้วแตะ ปัดสี่ทิศ แตะค้าง.'] ] },
+  { t:'หาทางไปภารกิจ', items:[
+    ['บอกเส้นทาง', 'ท่าตัว L ลงแล้วไปขวา หรือสองนิ้วปัดขวา. เกมบอกว่าไปทิศไหน ตามถนนอะไร กี่ช่อง เลี้ยวที่แยกไหน.'],
+    ['เสียงนำทาง', 'ปัดลงแล้วไปซ้าย เริ่มเสียงติ๊ดนำไปจุดภารกิจ ตามถนนทีละช่วง. ยกเลิกด้วยสามนิ้วปัดลง.'],
+    ['เรดาร์', 'ปัดขึ้นแล้วไปขวา หรือสองนิ้วแตะสองครั้ง. ได้ยินเสียงปิ๊งตามทิศของสิ่งรอบตัว พร้อมสรุปว่าอะไรอยู่ตรงไหน และเป้าหมายอยู่ทางไหน.'],
+    ['ฟังภารกิจ', 'ปัดขึ้นแล้วไปซ้าย หรือสองนิ้วปัดซ้าย.'] ] },
+  { t:'ลูกเล่นในเมือง', items:[
+    ['เวลา', 'เมืองมีกลางวันกลางคืน. หอนาฬิกาตีบอกเวลาทุกชั่วโมง ฟังได้จากไกล. ดูเวลาได้ในเมนู หรือตั้งท่าทางให้บอกเวลา.'],
+    ['ของซ่อน', 'มีกล่องซ่อนอยู่ตามทางเท้าทั่วเมือง ฟังเสียงกริ๊งๆ แวววาวแล้วเดินไปเก็บ ข้างในมียา เงิน หรือกระสุน.'],
+    ['นักดนตรีข้างถนน', 'เล่นเพลงอยู่ที่สี่แยกมุมใต้ตะวันออกของเมือง ให้ทิปสิบเหรียญ จะบอกทางไปกล่องซ่อนที่ใกล้ที่สุด.'] ] },
+  { t:'โรงเรียนสอนขับ', items:[['แตะเพื่อเริ่มเรียนขับรถเลย', 'มีหกบท เร่ง เบรก เลี้ยวที่แยก รถขวาง บีบแตร ลงรถ. จบแล้วกลับเข้าเมืองตามเดิม.', inGame => { if (G && inGame) startSchool(); else say('ต้องอยู่ในเกมก่อน แล้วเปิดคู่มือจากเมนูในเกม หรือเลือกโรงเรียนสอนขับรถในเมนูในเกม', 'urgent'); }]] }
+);
+function helpMenu(inGame){
+  const back = () => inGame ? gameMenu() : mainMenu();
+  openList('คู่มือ', [
+    ...HELPDOC.map(c => ({ label: c.t, act: () => helpCat(c, inGame) })),
+    { label: 'ย้อนกลับ', act: back }
+  ], back, 'ปัดซ้ายขวาเลือกหมวด แตะเพื่อเข้า. ', inGame);
+}
+function helpCat(c, inGame){
+  openList(c.t, [
+    ...c.items.map(([t, x, fn]) => ({ label: t, act: () => fn ? fn(inGame) : say(x, 'urgent') })),
+    { label: 'ย้อนกลับ', act: () => helpMenu(inGame) }
+  ], () => helpMenu(inGame), 'แตะเพื่อฟัง. ', inGame);
+}
+/* ============ ห้องฟังเสียงรถและเมือง ============ */
+function seq(list){ list.forEach(([ms, f]) => setTimeout(f, ms)); }
+function engineDemo(type){
+  const S = VSPEC[type], v = mkEngine(S), c = { S, sp:0, rpm:S.idle, gear:0, cut:0, ign:1 }; let t = 0;
+  const id = setInterval(() => {
+    t += .05; const th = t < 2.6 ? 1 : 0;
+    c.sp = t < 2.6 ? S.vmax*t/2.6 : S.vmax*Math.max(0, 1 - (t - 2.6)/1.6);
+    engRpm(c, th, .05); setEngine(v, c.rpm, th, c.sp, 1); updateVoice(v, 0, .2, 1.5);
+    if (t > 4.4){ clearInterval(id); stopVoice(v); }
+  }, 50);
+}
+function sfxRoom(){
+  const D = (label, f) => ({ label, quiet:true, act: f });
+  openList('ห้องฟังเสียงรถและเมือง', [
+    D('ไฟเขียว เสียงปิ๊งสูง', () => seq([0,500,1000].map(t => [t, () => tone({ f:1175, dur:.08, vol:.15 })]))),
+    D('ไฟแดง เสียงต่ำหยาบ', () => seq([0,500,1000].map(t => [t, () => tone({ f:196, type:'square', dur:.14, vol:.1 })]))),
+    D('ไฟเลี้ยว ซ้ายแล้วขวา', () => seq([0,450,900,1350].map((t, i) => [t, () => tone({ f:i % 2 ? 1300 : 1700, type:'square', dur:.03, vol:.1, rel:-1.2, d:1.2 })]).concat([1900,2350,2800,3250].map((t, i) => [t, () => tone({ f:i % 2 ? 1300 : 1700, type:'square', dur:.03, vol:.1, rel:1.2, d:1.2 })])))),
+    D('เซ็นเซอร์ข้างหน้า จากไกลมาใกล้', () => { let t = 0, g = 900; for (let i = 0; i < 9; i++){ const f = 650 + 900*(i/8); setTimeout(() => tone({ f, type:'square', dur:.05, vol:.1, d:3 }), t); t += g; g = Math.max(110, g*.72); } }),
+    D('แตรรถยนต์', () => honk({ type:'sedan' })),
+    D('แตรมอเตอร์ไซค์', () => honk({ type:'moto' })),
+    D('เครื่องรถเก๋ง เร่งแล้วปล่อย', () => engineDemo('sedan')),
+    D('เครื่องรถกระบะดีเซล', () => engineDemo('pickup')),
+    D('เครื่องมอเตอร์ไซค์สกู๊ตเตอร์', () => engineDemo('moto')),
+    D('ไฟฉุกเฉินรถจอด', () => seq([0,500,1100,1600,2200].map((t, i) => [t, () => tone({ f:i % 2 ? 1450 : 1900, type:'square', dur:.025, vol:.08 })]))),
+    D('ชนเบา', () => crashSnd('car')),
+    D('ชนแรง ตู้ม', () => crashSnd('hard')),
+    D('ควันฟ่อและไฟลุก', () => seq([0,600,1200].map(t => [t, () => noise({ dur:.5, vol:.08, f:3500, ft:'highpass' })]).concat(Array.from({ length:18 }, (_, i) => [1800 + i*130, () => noise({ dur:.12, vol:.1, f:900 + Math.random()*1600, q:1.2, ft:'bandpass' })])))),
+    D('ระเบิด', () => { noise({ dur:1.4, vol:.8, f:260, q:.6 }); noise({ dur:.5, vol:.4, f:3000, ft:'highpass' }); tone({ f:60, type:'sawtooth', dur:.9, vol:.45, slide:.3 }); }),
+    D('เสียงเท้า ทางเท้า แล้วถนน', () => seq([0,350,700].map(t => [t, () => noise({ dur:.05, vol:.34, f:1300, q:1.1, ft:'bandpass' })]).concat([1400,1750,2100].map(t => [t, () => noise({ dur:.09, vol:.42, f:190, q:.6 })])))),
+    { label: 'ย้อนกลับ', act: soundRoom }
+  ], soundRoom, 'ใส่หูฟังก่อนนะ. ปัดเลือก แตะเพื่อฟัง. ');
+}
+
+const modeName = () => audioMode === 'hrtf' ? 'สามมิติ แบบ HRTF' : 'สเตอริโอ ข้างหลังเสียงต่ำและทึบ';
+function toggleMode(){ audioMode = audioMode === 'hrtf' ? 'stereo' : 'hrtf'; store.set('audioMode', audioMode); say(`โหมดเสียง ${modeName()}`, 'urgent'); }
+function sayThen(text, cb){
+  let done = false; const fin = () => { if (!done){ done = true; cb(); } };
+  const u = say(text, 'urgent');
+  if (u) u.onend = fin;
+  setTimeout(fin, 700 + text.length * 75 / RATES[rateIdx]);
+}
+const TEST_DISTS = [ { n:'ใกล้', d:2 }, { n:'กลาง', d:8 }, { n:'ไกล', d:18 } ];
+function playTest(rel, d){
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  try { window.AndroidTTS && window.AndroidTTS.stop && window.AndroidTTS.stop(); } catch(e){}
+  const v = loopVoice({ freq:95, lfo:5, rasp:.3, raspF:3150 });
+  updateVoice(v, rel, .2*volFor(d) + .015, d);
+  for (let i = 0; i < 3; i++) noise({ dur:.07, vol:.14*volFor(d) + .03, rel, d, f:1600, q:.9, ft:'bandpass', delay:.1 + i*.38 });
+  setTimeout(() => stopVoice(v), 1300);
+}
+function soundRoom(){
+  openList('ห้องทดสอบเสียง', [
+    { label: 'ห้องฟังเสียงรถและเมือง', act: sfxRoom },
+    { label: 'ทดสอบทายทิศทาง 8 ข้อ', act: startQuiz },
+    { label: 'ฟังตัวอย่างทีละทิศ', act: demoMenu },
+    { label: 'ฟังเสียงท่าโจมตีของศัตรู', act: moveDemo },
+    { label: () => `โหมดเสียง: ${modeName()}`, act: toggleMode },
+    { label: 'ย้อนกลับ', act: () => mainMenu() }
+  ], () => mainMenu(), 'ใส่หูฟังก่อนนะ. ');
+}
+function demoMenu(){
+  const items = RELNAME.map((n, i) => ({ label: `${n}. ระยะกลาง`, quiet: true, act: () => playTest(i*STEP, 8) }));
+  TEST_DISTS.forEach(t => items.push({ label: `ข้างหน้า. ระยะ${t.n}`, quiet: true, act: () => playTest(0, t.d) }));
+  items.push({ label: 'ย้อนกลับ', act: soundRoom });
+  openList('ฟังตัวอย่าง', items, soundRoom, 'ปัดเพื่อเลือก แตะเพื่อฟัง. ');
+}
+function moveDemo(){
+  const play = k => {
+    if ('speechSynthesis' in window) speechSynthesis.cancel();
+    const A = ATK[k], rel = .6, d = 3;
+    SHOUT[k](1, rel, d); ATKSFX[k](rel, A.wind, d);
+    const end = { sweep: () => ATKSFX.sweepSwing(rel), heavy: () => ATKSFX.slam(rel), lunge: () => ATKSFX.dash(rel, 1.5), jab: () => SFX.enemyMiss(rel) }[k];
+    setTimeout(end, A.wind * 1000);
+  };
+  const items = Object.entries(ATK).map(([k, A]) => ({ label: `${A.name}. ${A.how}`, quiet: true, act: () => play(k) }));
+  items.push({ label: 'ตั้งการ์ด. ต่อยไม่เข้า ต้องเตะ', quiet: true, act: () => { SHOUT.guard(1, .6, 3); noise({ dur:.2, vol:.14, rel:.6, d:3, f:1800, q:1, ft:'bandpass' }); } });
+  items.push({ label: 'ศัตรูเห็นคุณ', quiet: true, act: () => { SFX.alert(.6, 95, 6); SHOUT.taunt(1, .6, 6); } });
+  items.push({ label: 'ย้อนกลับ', act: soundRoom });
+  openList('เสียงท่าโจมตีของศัตรู', items, soundRoom, 'ปัดเพื่อเลือก แตะเพื่อฟัง. ');
+}
+let QZ = null;
+function startQuiz(){ mode = 'quiz'; L = null; QZ = { i:0, n:8, ok:0, near:0, fb:0, cur:null, wait:true }; nextTrial(true); }
+function nextTrial(first){
+  if (QZ.i >= QZ.n) return endQuiz();
+  QZ.cur = { dir: Math.floor(Math.random()*8), dist: TEST_DISTS[Math.floor(Math.random()*3)] };
+  QZ.wait = true;
+  const txt = (first ? 'ฟังเสียงศัตรู แล้วลากนิ้วที่ครึ่งล่างไปทางที่ได้ยิน. ข้างหน้าคือลากขึ้น ข้างหลังคือลากลง ลากเฉียงได้. แตะครึ่งบนเพื่อฟังซ้ำ. สองนิ้วปัดลงเพื่อออก. ' : '') + `ข้อ ${QZ.i+1}`;
+  sayThen(txt, () => { if (mode !== 'quiz') return; QZ.wait = false; playTest(QZ.cur.dir*STEP, QZ.cur.dist.d); });
+}
+function answer(ai){
+  if (QZ.wait) return;
+  QZ.wait = true;
+  const c = QZ.cur.dir, diff = Math.min((ai - c + 8) % 8, (c - ai + 8) % 8), mirror = (12 - c) % 8;
+  let txt;
+  if (ai === c){ QZ.ok++; SFX.select(); txt = `ถูก! ${RELNAME[c]}`; }
+  else {
+    SFX.error();
+    if (diff === 1) QZ.near++;
+    if (ai === mirror) QZ.fb++;
+    txt = `${diff === 1 ? 'เกือบถูก' : 'ไม่ใช่'}. คุณตอบ${RELNAME[ai]}. ที่ถูกคือ${RELNAME[c]}`;
+  }
+  txt += `. ระยะ${QZ.cur.dist.n}`;
+  QZ.i++;
+  const cur = QZ.cur;
+  sayThen(txt, () => {
+    if (mode !== 'quiz') return;
+    if (ai !== c){ playTest(cur.dir*STEP, cur.dist.d); setTimeout(() => { if (mode === 'quiz') nextTrial(false); }, 1700); }
+    else nextTrial(false);
+  });
+}
+function endQuiz(){
+  let txt = `จบการทดสอบ. ถูก ${QZ.ok} จาก ${QZ.n}. เกือบถูก ${QZ.near}. สับสนหน้ากับหลัง ${QZ.fb} ครั้ง.`;
+  if (QZ.fb >= 2) txt += audioMode === 'hrtf' ? ' ลองเปลี่ยนโหมดเสียงเป็นสเตอริโอ แล้วทดสอบใหม่.' : ' ลองฝึกด้วยการฟังตัวอย่างทีละทิศก่อน.';
+  else if (QZ.ok >= 6) txt += ' หูดีมาก พร้อมลุยแล้ว.';
+  txt += ' แตะเพื่อกลับ.';
+  mode = 'quizEnd';
+  say(txt, 'urgent');
+}
+
+function loadGame(profile, isNew){
+  P = profile; G = null;
+  const zid = ZONES[P.zone] ? P.zone : 'town';
+  enterZone(zid, P.x, P.y, isNew ? 'เริ่มเกมใหม่. คุณมาถึง' : '');
+  if (isNew) say('ลองเดินสำรวจเมือง ฟังเสียงคนเดินบนทางเท้า. แตะครึ่งบนใกล้ตัวคนเพื่อคุย. ได้ยินเสียงติ๊กๆ คือรถที่จอดไฟฉุกเฉิน เดินไปหาแล้วแตะครึ่งบนเพื่อขึ้นรถ.', 'normal');
+  if (isNew) say('ใช้สองนิ้วปัดลงเพื่อเปิดเมนู แล้วเลือกนำทาง เพื่อให้เสียงพาไป.', 'normal');
+}
+function quitToMenu(){
+  if (G){ G.enemies.forEach(e => stopVoice(e.v)); G.drops.forEach(d => stopVoice(d.v)); G.objs.forEach(o => stopVoice(o.v)); G.wallV.forEach(stopVoice); }
+  G = null; mainMenu();
+}
+
+/* ============ ลูปหลัก ============ */
+let last = now();
+function ambientEvent(){
+  const rel = rnd(-Math.PI, Math.PI);
+  if (G.zid === 'town'){ const notes = [523,587,659,784,880]; tone({f:notes[Math.floor(Math.random()*5)], type:'triangle', dur:.5, vol:.02, rel}); }
+  else if (G.zid === 'field'){ const f = rnd(2200, 3400); tone({f, dur:.07, vol:.03, rel, slide:1.3}); tone({f:f*1.1, dur:.07, vol:.03, rel, slide:1.3, delay:.12}); }
+  else if (G.zid === 'city'){ const q = Math.random(), dd = rnd(14, 28);
+    if (q < .55) noise({ dur:2.4, vol:.07, rel, d:dd, f:260, q:1, ft:'bandpass', sweep:2.2 });
+    else { tone({ f:420, type:'square', dur:.18, vol:.05, rel, d:dd }); tone({ f:520, type:'square', dur:.25, vol:.05, rel, d:dd, delay:.22 }); } }
+  else if (G.zid === 'warehouse'){ Math.random() < .7 ? tone({f:rnd(900,1500), dur:.07, vol:.045, rel, slide:.5}) : noise({dur:.4, vol:.05, rel, f:2500, q:8, ft:'bandpass'}); }
+  else { noise({dur:.7, vol:.035, rel, f:700, q:.8, ft:'bandpass'}); }
+}
+/* ============ สมองศัตรู ============
+   idle    เดินเล่น ยังไม่เห็นเรา
+   stalk   เห็นแล้ว ยืนวนรอบตัวเราที่ระยะ ~3 ช่อง (นอกระยะต่อย) รอจังหวะ
+   close   ก้าวเข้ามาเพื่อโจมตี
+   windup  ง้างท่า พร้อมเสียงร้องบอกท่า
+   dash    กำลังพุ่งชน
+   guard   ตั้งการ์ด
+   recover หลังโจมตี ยืนนิ่งครู่หนึ่ง
+   ตีได้ทีละตัว (token) เพื่อให้ฟังออกว่าใครกำลังจะตี */
+function hitPlayer(e, mult){
+  const dmg = Math.max(1, Math.round(e.T.dmg * mult * e.mult - def()));
+  P.hp -= dmg; SFX.hurt(); ME.hurt();
+  if (G.kick){ G.kick = null; say('โดนขัดจังหวะ', 'low'); }
+  if (P.hp <= 0){ faint(); return true; }
+  if (P.hp < P.maxHp*.35) say(`โดนตี! เลือดเหลือ ${Math.round(P.hp)}. สองนิ้วปัดขึ้นเพื่อดื่มยา`, 'urgent');
+  return false;
+}
+const dodgedRecently = w => G.lastDodge && now() - G.lastDodge.t < w;
+function startWindup(e, r){
+  const A = ATK[e.atk];
+  e.state = 'windup'; e.wt = e.quick ? .4 : A.wind; e.stateT = 0;
+  SHOUT[e.atk](e.vp, r.rel, r.d); ATKSFX[e.atk](r.rel, e.wt, r.d);
+}
+function resolveAttack(e, r){
+  const A = ATK[e.atk], dodged = G.invuln > 0 || dodgedRecently(.5);
+  e.quick = false;
+  if (e.atk === 'shoot'){
+    gunBang(r.rel, r.d); e.state = 'recover'; e.stateT = 0; if (G.token === e) G.token = null;
+    if (!dodged && G.invuln <= 0 && Math.random() < .85) return hitPlayer(e, A.dmg) ? 'dead' : null;
+    SFX.enemyMiss(r.rel); say('กระสุนพลาด!', 'low'); return null;
+  }
+  if (e.atk === 'lunge'){
+    const dx = G.x - e.x, dy = G.y - e.y, n = Math.hypot(dx, dy) || 1;
+    e.ddx = dx/n; e.ddy = dy/n; e.dashLeft = n + 1.8; e.dashHit = false; e.state = 'dash';
+    ATKSFX.dash(r.rel, r.d);
+    return;
+  }
+  if (e.atk === 'sweep') ATKSFX.sweepSwing(r.rel);
+  if (e.atk === 'heavy') ATKSFX.slam(r.rel);
+  // เตะกวาด: กว้าง หลบด้านข้างไม่พ้น ต้องถอยออกนอกระยะ · ท่าอื่น: หลบทันก็พ้น
+  const hit = e.atk === 'sweep' ? r.d <= A.reach : (r.d <= A.reach && G.invuln <= 0);
+  e.state = 'recover'; e.stateT = 0;
+  if (G.token === e) G.token = null;
+  if (hit) return hitPlayer(e, A.dmg) ? 'dead' : null;
+  if (dodged){ e.stagger = e.atk === 'heavy' ? 1.6 : 1.2; e.state = 'stalk'; SFX.perfect(r.rel); say('หลบได้! ตีสวนเลย', 'low'); }
+  else SFX.enemyMiss(r.rel);
+  return null;
+}
+function enemyStep(e, dt, zone){
+  let r = relOf(e.x, e.y);
+  const S = zone.size, ux = Math.sin(r.world), uy = Math.cos(r.world);   // ทิศจากเราไปหาศัตรู
+  const move = (mx, my) => {
+    const ox = e.x, oy = e.y;
+    e.x = clamp(e.x + mx, .5, S-.5); e.y = clamp(e.y + my, .5, S-.5);
+    if (zone.roads && inBlock(e.x, e.y)){ if (!inBlock(e.x, oy)) e.y = oy; else if (!inBlock(ox, e.y)) e.x = ox; else { e.x = ox; e.y = oy; } }     // ไม่เดินทะลุตึก
+    e.stepAcc += Math.hypot(mx, my);
+    if (e.stepAcc > .8){ e.stepAcc = 0; SFX.step(r.rel, .16*volFor(r.d) + .015, r.d); }
+  };
+  if (e.stagger > 0){ e.stagger -= dt; if (e.stagger <= 0 && e.state !== 'idle') toStalk(e); return; }
+  e.stateT += dt;
+  switch (e.state){
+    case 'idle': {
+      if (r.d < 11){
+        toStalk(e); e.actT = rnd(.8, 1.6);
+        SFX.alert(r.rel, e.T.freq, r.d); SHOUT.taunt(e.vp, r.rel, r.d);
+        say(`${e.T.name}เห็นคุณแล้ว ทาง${relName(r.rel)}`, 'low');
+      } else {
+        const tdx = e.tx - e.x, tdy = e.ty - e.y, td = Math.hypot(tdx, tdy);
+        if (td < .3){ e.tx = clamp(e.x + rnd(-5,5), 2, S-2); e.ty = clamp(e.y + rnd(-5,5), 2, S-2); }
+        else { const mv = Math.min(e.T.speed*.35*dt, td); e.x += tdx/td*mv; e.y += tdy/td*mv; }
+      }
+      return;
+    }
+    case 'stalk': {
+      if (r.d > 18 && !zone.boss){ e.state = 'idle'; return; }
+      let radial = 0;
+      if (r.d > STALK + .4) radial = -1; else if (r.d < STALK - .6) radial = 1;
+      const sp = radial < 0 ? e.T.speed : .9;
+      if (Math.random() < dt*.3) e.strafe = -e.strafe;
+      const tx = Math.cos(r.world), ty = -Math.sin(r.world), tan = r.d < STALK + 1.5 ? .65 : 0;
+      move((ux*radial*sp + tx*e.strafe*tan)*dt, (uy*radial*sp + ty*e.strafe*tan)*dt);
+      e.actT -= dt;
+      if (e.actT <= 0 && r.d < 7){
+        if (G.token && G.token !== e){ e.actT = rnd(.4, .9); return; }
+        if (r.d < 4 && Math.random() < e.T.guard){
+          e.state = 'guard'; e.stateT = 0; e.guardT = rnd(1.4, 2.2);
+          SHOUT.guard(e.vp, r.rel, r.d); noise({ dur:.2, vol:.14, rel:r.rel, d:r.d, f:1800, q:1, ft:'bandpass' });
+          return;
+        }
+        let atk = e.T.atks[Math.floor(Math.random()*e.T.atks.length)];
+        if (atk === 'lunge' && r.d < 2.6) atk = 'jab';
+        G.token = e; e.atk = atk; e.quick = false;
+        if (atk === 'lunge' || atk === 'shoot') startWindup(e, r); else { e.state = 'close'; e.stateT = 0; }
+      }
+      return;
+    }
+    case 'close': {
+      if (r.d > 1.4){ const mv = Math.min(e.T.speed*1.8*dt, r.d - 1.3); move(-ux*mv, -uy*mv); if (e.stateT > 2.5) toStalk(e); }
+      else startWindup(e, r);
+      return;
+    }
+    case 'guard': {
+      e.guardT -= dt;
+      if (e.guardT <= 0 || r.d > 4.5) toStalk(e);
+      return;
+    }
+    case 'windup': {
+      e.wt -= dt;
+      if (e.wt <= 0) return resolveAttack(e, r);
+      return;
+    }
+    case 'dash': {
+      const st = 11*dt; e.dashLeft -= st;
+      move(e.ddx*st, e.ddy*st);
+      r = relOf(e.x, e.y);
+      if (!e.dashHit && r.d < .95 && G.invuln <= 0){ e.dashHit = true; if (hitPlayer(e, ATK.lunge.dmg)) return 'dead'; }
+      if (e.dashLeft <= 0){
+        e.state = 'recover'; e.stateT = 0;
+        if (G.token === e) G.token = null;
+        if (!e.dashHit){ e.stagger = 1.3; SFX.perfect(r.rel); say('หลบพุ่งชนได้! ตีสวนเลย', 'low'); }
+      }
+      return;
+    }
+    case 'recover': { if (e.stateT > .5) toStalk(e); return; }
+  }
+}
+function update(dt){
+  const zone = Z();
+  // เดิน
+  if (G.stick && !G.veh){
+    const q8 = Math.round(Math.atan2(G.stick.s, G.stick.f)/(Math.PI/4))*(Math.PI/4), w = stickToWorld(Math.sin(q8), Math.cos(q8));     // เดินเข้ามุมใกล้สุดใน 8 ทิศ
+    const r = tryMove(w.x * walkLv().sp * dt, w.y * walkLv().sp * dt);
+    G.stepAcc += r.moved;
+    if (G.stepAcc >= walkLv().st){ G.stepAcc -= walkLv().st; cityStep(); }
+    const hit = r.bumped != null || !!r.crowd; if (hit) G.stepAcc = 0;
+    if (hit && !G.bumping){
+      if (r.bumped === 'bldg'){ SFX.wall(wrap(Math.atan2(w.x, w.y) - face())); const pl = PLACES.find(q => Math.hypot(G.x - q.x, G.y - q.y) < 16); say(pl ? `ชนตึกแถว${pl.n}` : 'ชนตึก', 'low'); }
+      else if (r.bumped != null){ const wl = walls()[r.bumped]; SFX.wall(wrap(wl.ang - face())); say(`ชน${Z().edge || 'ขอบเมือง'}${wl.name}`, 'low'); }
+      else { noise({ dur:.1, vol:.25, f:500 }); say(`ชน${r.crowd.name || (r.crowd.T && r.crowd.T.name) || 'สิ่งกีดขวาง'}`, 'low'); }
+    }
+    G.bumping = hit;
+  } else G.bumping = false;
+  G.invuln = Math.max(0, G.invuln - dt); G.dodgeCd = Math.max(0, G.dodgeCd - dt); G.atkCd = Math.max(0, G.atkCd - dt);
+
+  // ประตู
+  if (!zone.roads && zone.inCity) storyTick(dt);
+  if (zone.roads){ perfCheck(); worldTick(dt); if (G.school) schoolStep(dt); storyTick(dt); stepPeds(dt); stepTraffic(dt); if (G.veh) driveStep(dt); else citySense(); }
+  // เข้าใกล้ NPC / ประตู → บอกครั้งเดียว
+  const n = nearestObj('npc', TALK) || nearestObj('gate', 3);
+  if (n && G.near !== n.o){ G.near = n.o; say(n.o.kind === 'npc' ? `ใกล้${n.o.name}. แตะครึ่งบนเพื่อคุย` : `ใกล้${n.o.name}. แตะครึ่งบนเพื่อเปิดประตู`, 'normal'); }
+  else if (!n) G.near = null;
+  // เก็บของ
+  for (const d of [...G.drops]) if (Math.hypot(d.x - G.x, d.y - G.y) < 1.1){
+    if (d.fn){ stopVoice(d.v); G.drops = G.drops.filter(x => x !== d); SFX.pickup(); d.fn(); continue; }
+    if (d.gear){ stopVoice(d.v); G.drops = G.drops.filter(x => x !== d); SFX.pickup(); takeGear(d.gear); continue; }
+    P.inv[d.kind]++; stopVoice(d.v); G.drops = G.drops.filter(x => x !== d); SFX.pickup();
+    say(`เก็บ${ITEMS[d.kind].name}. มี ${P.inv[d.kind]}`, 'normal');
+    if (G.beacon && G.beacon.x === d.x && G.beacon.y === d.y) G.beacon = null;
+  }
+
+  // เกิดศัตรู
+  if (zone.spawn){
+    G.spawnT -= dt;
+    if (G.spawnT <= 0 && G.enemies.length < zone.spawn.max){
+      const ty = zone.spawn.types[Math.floor(Math.random()*zone.spawn.types.length)];
+      spawnEnemy(ty, zone.spawn.mult, false); G.spawnT = rnd(4, 8);
+    }
+  }
+  if (zone.boss && G.bossT > 0){
+    G.bossT -= dt;
+    if (G.bossT <= 0){ spawnEnemy('boss', 1, true); spawnEnemy('runner', 1.2, true); say('หัวหน้าแก๊งมาแล้ว พร้อมลูกน้อง!', 'urgent'); }
+  }
+
+  // แยกศัตรูไม่ให้ซ้อน
+  for (let i = 0; i < G.enemies.length; i++) for (let j = i+1; j < G.enemies.length; j++){
+    const a = G.enemies[i], b = G.enemies[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || .01;
+    if (d < 1.0){ const k = (1.0 - d)/2; a.x -= dx/d*k; a.y -= dy/d*k; b.x += dx/d*k; b.y += dy/d*k; }
+  }
+  for (const e of [...G.enemies]){
+    if (!G.enemies.includes(e)) continue;
+    if (enemyStep(e, dt, zone) === 'dead') return;
+    const r = relOf(e.x, e.y);
+    const loud = (e.state === 'windup' ? 1.6 : 1) * (e.stagger > 0 ? .5 : 1) * (e.state === 'idle' ? .6 : 1);
+    updateVoice(e.v, r.rel, .12*volFor(r.d)*loud + .003, r.d);
+  }
+  if (G.kick){ G.kick.t -= dt; if (G.kick.t <= 0){ G.kick = null; landKick(); } }
+  // แรง (สตามินา): ฟื้นเมื่อไม่ได้ใช้ครึ่งวินาที
+  G.staT += dt;
+  if (G.staT > .5) G.sta = Math.min(100, G.sta + 38*dt);
+  if (G.sta < 25){ G.breathT -= dt; if (G.breathT <= 0){ ME.tired(); G.breathT = 1.4; } }
+  // เสียงคลิก: ศัตรูอยู่ข้างหน้าในระยะต่อยพอดี
+  const inR = !zone.safe && inCone(1.7, 50*Math.PI/180).length > 0;
+  if (inR && !G.inRange) SFX.inRange();
+  G.inRange = inR;
+  // เสียงประจำวัตถุ
+  for (const o of G.objs){ if (o.kind === 'veh' || !o.v) continue; const r = relOf(o.x, o.y); updateVoice(o.v, r.rel, (o.kind === 'gate' ? .06 : .07)*volFor(r.d) + .002, r.d); }
+  for (const d of G.drops){ if (!d.v) continue; const r = relOf(d.x, d.y); updateVoice(d.v, r.rel, .06*Math.pow(Math.max(0, 1 - r.d/15), 1.5), r.d); }
+  walls().forEach((w, i) => updateVoice(G.wallV[i], wrap(w.ang - face()), w.d < 3 ? .07*(1 - w.d/3) : 0, Math.max(.3, w.d)));
+
+  // เสียงนำทาง
+  if (G.beacon){
+    G.beaconT -= dt;
+    const r = relOf(G.beacon.x, G.beacon.y);
+    if (r.d < 1.6){ SFX.pickup(); say(`ถึง${G.beacon.name}แล้ว`, 'normal'); G.beacon = null; }
+    else if (G.beaconT <= 0){ const g2 = G.beacon.route ? (gp => relOf(gp.x, gp.y))(guidePoint(G.beacon)) : r; SFX.beacon(g2.rel, Math.abs(g2.rel) < Math.PI/8, g2.d); G.beaconT = g2.d < 5 ? .5 : 1.0; }
+  }
+  // บรรยากาศ
+  G.ambT -= dt; if (G.ambT <= 0){ ambientEvent(); G.ambT = rnd(2, 6); }
+  if (P.hp < P.maxHp*.35){ G.heartT -= dt; if (G.heartT <= 0){ SFX.heart(); G.heartT = .55 + (P.hp/P.maxHp)*1.2; } }
+  G.saveT -= dt; if (G.saveT <= 0){ save(); G.saveT = 15; }
+}
+
+/* ============ ภาพ (สำหรับคนสายตาปกติที่ช่วยดู) ============ */
+const cv = $('map'), cx = cv.getContext('2d');
+function resize(){ const r = devicePixelRatio || 1; cv.width = innerWidth*r; cv.height = innerHeight*r; cx.setTransform(r,0,0,r,0,0); }
+addEventListener('resize', resize); resize();
+function draw(){
+  const W = innerWidth, H = innerHeight;
+  cx.clearRect(0, 0, W, H);
+  cx.strokeStyle = '#1e1e1e'; cx.setLineDash([6,6]); cx.beginPath(); cx.moveTo(0, H/2); cx.lineTo(W, H/2); cx.stroke(); cx.setLineDash([]);
+  cx.fillStyle = '#3a3a3a'; cx.font = '13px system-ui'; cx.textAlign = 'center';
+  cx.fillText('บน: ปัดซ้าย/ขวา หัน · แตะ ต่อย/คุย · ปัดขึ้น เตะ · ปัดลง กลับหลัง · แตะค้าง สแกน', W/2, H/2 - 10);
+  cx.fillText('ล่าง: ลากค้าง เดิน · ปัดเร็ว หลบ · แตะ พิกัด  |  สองนิ้ว: ลง เมนู · ขึ้น ดื่มยา', W/2, H/2 + 22);
+  const inGame = G && P && (mode === 'game' || (mode === 'list' && L && L.inGame));
+  $('hudL').textContent = inGame ? `${Z().name} · เลเวล ${P.lvl}` : '';
+  $('hudR').textContent = inGame ? `HP ${Math.max(0,Math.round(P.hp))}/${P.maxHp} · ${P.gold} เหรียญ` : '';
+  if (!inGame){ $('hpfill').style.width = '0'; return; }
+  const pct = clamp(P.hp/P.maxHp, 0, 1);
+  $('hpfill').style.width = (pct*100)+'%';
+  $('hpfill').style.background = pct < .35 ? '#e53935' : pct < .6 ? '#fbc02d' : '#4caf50';
+  const S = Math.min(W, H) * .36, ox = W - S - 14, oy = H - S - 40, size = Z().size;
+  cx.strokeStyle = '#333'; cx.strokeRect(ox, oy, S, S);
+  const px = x => ox + x/size*S, py = y => oy + S - y/size*S;
+  const dot = (x, y, c, r=4) => { cx.fillStyle = c; cx.beginPath(); cx.arc(px(x), py(y), r, 0, TAU); cx.fill(); };
+  if (Z().roads){
+    const u = S/size;
+    cx.fillStyle = '#1b2436'; cx.fillRect(ox, oy, S, S);                                                                            // ตึก
+    cx.fillStyle = '#6b6b6b'; ROADS.forEach(r => { cx.fillRect(px(r-SW), oy, 2*SW*u, S); cx.fillRect(ox, py(r+SW), S, 2*SW*u); });   // ทางเท้า
+    cx.fillStyle = '#2b2b2b'; ROADS.forEach(r => { cx.fillRect(px(r-RW), oy, 2*RW*u, S); cx.fillRect(ox, py(r+RW), S, 2*RW*u); });   // ถนน
+  }
+  G.objs.forEach(o => { if (o !== G.veh) dot(o.x, o.y, o.kind === 'gate' ? '#ab47bc' : o.kind === 'ped' ? '#ffb74d' : o.kind === 'veh' ? (o.parked ? '#4fc3f7' : '#ef5350') : '#66bb6a', o.kind === 'ped' ? 2.5 : o.kind === 'veh' ? 3.5 : 5); });
+  G.drops.forEach(d => dot(d.x, d.y, '#4dd0e1', 3));
+  G.enemies.forEach(e => dot(e.x, e.y, e.state === 'windup' ? '#ffd54f' : e.stagger > 0 ? '#64b5f6' : e.state === 'idle' ? '#8d4040' : '#e53935', e.type === 'boss' ? 6 : 4));
+  if (G.beacon){ cx.strokeStyle = '#fff5'; cx.beginPath(); cx.moveTo(px(G.x), py(G.y)); cx.lineTo(px(G.beacon.x), py(G.beacon.y)); cx.stroke(); }
+  const a = face(), X = px(G.x), Y = py(G.y);
+  cx.fillStyle = '#fff'; cx.beginPath();
+  cx.moveTo(X + Math.sin(a)*8, Y - Math.cos(a)*8);
+  cx.lineTo(X + Math.sin(a+2.5)*6, Y - Math.cos(a+2.5)*6);
+  cx.lineTo(X + Math.sin(a-2.5)*6, Y - Math.cos(a-2.5)*6);
+  cx.fill();
+}
+function loop(){
+  const t = now(), dt = Math.min(.05, t - last); last = t;
+  if (mode === 'game' && G) update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+/* ============ ตัวกระจายท่าทาง ============ */
+function navDir(g, a){
+  if (g === 'turnL') return -1; if (g === 'turnR') return 1;
+  if (g === 'stickStart' && Math.abs(a.s) > Math.abs(a.f)) return Math.sign(a.s);
+  return 0;
+}
+const isSelect = g => g === 'punch' || g === 'posTap';
+const isRepeat = (g, a) => g === 'kick' || (g === 'stickStart' && a.f > Math.abs(a.s));
+const PRACTICE = { punch:'ครึ่งบน แตะ. ต่อย หรือคุย', kick:'ครึ่งบน ปัดขึ้น. เตะ', turnL:'ครึ่งบน ปัดซ้าย. หันซ้าย 45 องศา',
+  turnR:'ครึ่งบน ปัดขวา. หันขวา 45 องศา', about:'ครึ่งบน ปัดลง. กลับหลังหัน', scan:'ครึ่งบน แตะค้าง. สแกน',
+  posTap:'ครึ่งล่าง แตะ. บอกพิกัด', twoTap:'สองนิ้วแตะ. สถานะ', twoUp:'สองนิ้วปัดขึ้น. ดื่มยา' };
+
+function onGesture(g, a){
+  switch (mode){
+    case 'list': {
+      const d = navDir(g, a);
+      if (d){ L.idx = (L.idx + d + L.items.length) % L.items.length; SFX.tick(); say(listItemText(), 'urgent'); }
+      else if (isSelect(g)){ const it = L.items[L.idx]; if (!it.quiet) SFX.select(); it.act(); }
+      else if (isRepeat(g, a) || g === 'twoTap') say(`${L.title}. ${listItemText()}`, 'urgent');
+      else if (g === 'twoDown' && L.back) L.back();
+      break;
+    }
+    case 'quiz':
+      if (g === 'stickStart') answer(idx8(Math.atan2(a.s, a.f)));
+      else if (g === 'punch' && !QZ.wait){ if ('speechSynthesis' in window) speechSynthesis.cancel(); playTest(QZ.cur.dir*STEP, QZ.cur.dist.d); }
+      else if (g === 'twoDown'){ SFX.back(); soundRoom(); }
+      break;
+    case 'quizEnd':
+      if (isSelect(g) || g === 'twoDown') soundRoom();
+      break;
+    case 'help':
+      if (isRepeat(g, a)) say(HELP, 'urgent');
+      else if (isSelect(g) || g === 'twoDown'){ SFX.back(); mainMenu(); }
+      break;
+    case 'practice':
+      if (g === 'twoDown'){ SFX.back(); mainMenu(); break; }
+      if (g === 'stickStart'){ const ang = Math.atan2(a.s, a.f); SFX.step(ang, .2); say(`ครึ่งล่าง ลากค้าง. เดินไปทาง${relName(ang)}`, 'urgent'); break; }
+      if (g === 'flick'){ SFX.dodge(); say(`ครึ่งล่าง ปัดเร็ว. พุ่งหลบไปทาง${relName(Math.atan2(a.s, a.f))}`, 'urgent'); break; }
+      if (GNAME[g]){ SFX.tick(); say(`${GNAME[g]}. ตอนนี้ทำ ${ACTIONS[bindOf(g)][0]}`, 'urgent'); break; }
+      if (g === 'punch') SFX.swing(0); if (g === 'kick') SFX.kickSwing(0);
+      if (g === 'turnL') SFX.turn(-1); if (g === 'turnR') SFX.turn(1); if (g === 'about') SFX.about();
+      if (g === 'scan') SFX.scanPing(0, 1, 0); if (g === 'twoUp') SFX.drink();
+      if (PRACTICE[g]) say(PRACTICE[g], 'urgent');
+      break;
+    case 'game':
+      if (G.veh && driveGesture(g, a)) break;
+      if (GNAME[g]){ runBind(g); break; }
+      if (g === 'stickStart' || g === 'stick') G.stick = a;
+      else if (g === 'stickEnd') G.stick = null;
+      else if (g === 'flick') dodge(a.s, a.f);
+      else if (g === 'punch') attack('p');
+      else if (g === 'kick') attack('k');
+      else if (g === 'turnL') turn(-1);
+      else if (g === 'turnR') turn(1);
+      else if (g === 'about') aboutFace();
+      else if (g === 'scan') scan();
+      else if (g === 'posTap') say(posText(), 'urgent');
+      else if (g === 'twoTap') status();
+      else if (g === 'twoUp') usePotion();
+      else if (g === 'twoDown') gameMenu();
+      break;
+  }
+}
+
+/* ============ ระบบสัมผัสหลายนิ้ว ============ */
+const pad = $('pad');
+const fingers = new Map();
+let pair = null;
+const zoneOf = y => y < innerHeight/2 ? 'top' : 'bottom';
+pad.addEventListener('touchstart', e => {
+  e.preventDefault(); initAudio();
+  for (const t of e.changedTouches){
+    const r = { id: t.identifier, x0: t.clientX, y0: t.clientY, x: t.clientX, y: t.clientY, t0: now(), zone: zoneOf(t.clientY), kind: null, group: false };
+    const mate = [...fingers.values()].find(o => !o.kind && !o.group && now() - o.t0 < .18);
+    if (pair && pair.ids.size === 2 && now() - pair.t0 < .3){ r.group = true; pair.ids.add(r.id); }                  // นิ้วที่สาม
+    else if (mate && !pair){
+      clearTimeout(mate.lp); mate.group = r.group = true; pair = { ids: new Set([mate.id, r.id]), done: new Map(), t0: mate.t0 };
+      pair.hold = setTimeout(() => {                                                                                   // แตะค้าง
+        if (pair && [...pair.ids].every(id => { const f = fingers.get(id); return f && Math.hypot(f.x - f.x0, f.y - f.y0) < 25; })){ pair.held = true; onGesture(pair.ids.size === 3 ? 'threeHold' : 'twoHold'); }
+      }, 750);
+    }
+    else if (r.zone === 'top'){ r.lp = setTimeout(() => { if (!r.kind && !r.group && fingers.has(r.id)){ r.kind = 'long'; onGesture('scan'); } }, 600); }
+    fingers.set(r.id, r);
+  }
+}, { passive: false });
+pad.addEventListener('touchmove', e => {
+  e.preventDefault();
+  for (const t of e.changedTouches){
+    const r = fingers.get(t.identifier); if (!r) continue;
+    r.x = t.clientX; r.y = t.clientY;
+    if (r.group) continue;
+    const dx = r.x - r.x0, dy = r.y - r.y0, len = Math.hypot(dx, dy);
+    if (len > 18) clearTimeout(r.lp);
+    if (r.zone === 'bottom'){
+      if (len > 28){
+        const v = { s: dx/len, f: -dy/len };
+        if (r.kind !== 'stick'){ r.kind = 'stick'; onGesture('stickStart', v); } else onGesture('stick', v);
+        r.v = v; r.len = len;
+      }
+    } else if (!r.kind || r.kind === 'stroke'){                       // ครึ่งบน: เก็บเส้นทางนิ้ว แล้วตัดสินตอนยกนิ้ว (ปัดเส้นตรง หรือรูปตัว L)
+      (r.pts = r.pts || [{ x:r.x0, y:r.y0 }]).push({ x:r.x, y:r.y });
+      if (len > 40) r.kind = 'stroke';
+    }
+  }
+}, { passive: false });
+/* ปัดครึ่งบนเป็นเส้นทางต่อเนื่อง: แยกเป็นช่วงตามทิศ (ขึ้น/ลง/ซ้าย/ขวา) ทนต่อความโค้งและเส้นเฉียง
+   ช่วงเดียว = ปัดตรง · สองช่วง = รูปตัว L (เช่น ลงแล้วขวา) */
+function strokeDirs(pts){
+  const D = ['R', 'D', 'L', 'U']; let cur = null, curLen = 0, pend = null, pendLen = 0; const segs = [];
+  for (let i = 1; i < pts.length; i++){
+    const dx = pts[i].x - pts[i-1].x, dy = pts[i].y - pts[i-1].y, d = Math.hypot(dx, dy); if (d < 2) continue;
+    const ang = Math.atan2(dy, dx), k = Math.round(ang/(Math.PI/2)), err = Math.abs(ang - k*Math.PI/2);
+    let c = D[((k % 4) + 4) % 4]; if (cur && err > Math.PI/6) c = cur;                         // ช่วงเฉียงมาก ไม่นับว่าเปลี่ยนทิศ
+    if (!cur){ cur = c; curLen = d; continue; }
+    if (c === cur){ curLen += d; pend = null; pendLen = 0; }
+    else { if (c === pend) pendLen += d; else { pend = c; pendLen = d; }
+      if (pendLen >= 30){ segs.push([cur, curLen]); cur = pend; curLen = pendLen; pend = null; pendLen = 0; } }
+  }
+  if (cur) segs.push([cur, curLen + pendLen*0]);
+  const out = []; for (const [c, l] of segs){ if (l < 38) continue; if (out.length && out[out.length-1] === c) continue; out.push(c); }
+  return out.join('');
+}
+function strokeEnd(r){
+  const d = strokeDirs(r.pts || []), ex = Math.abs(r.x - r.x0), ey = Math.abs(r.y - r.y0);
+  if (d.length === 1 && (d === 'L' || d === 'R' ? ex < ey*1.2 : ey < ex*1.2)) return;          // ปัดเฉียงเกินไป ไม่นับ
+  if (d.length === 1) onGesture({ R:'turnR', L:'turnL', U:'kick', D:'about' }[d]);
+  else if (d.length === 2 && d[0] !== d[1] && GNAME['sh_' + d]) onGesture('sh_' + d);
+}
+let lastTwoTap = 0, twoTapTimer = null;
+function twoTapDeferred(){
+  if (now() - lastTwoTap < .55){ clearTimeout(twoTapTimer); lastTwoTap = 0; onGesture('twoDbl'); return; }
+  lastTwoTap = now(); twoTapTimer = setTimeout(() => { lastTwoTap = 0; onGesture('twoTap'); }, 400);
+}
+function endTouch(e){
+  e.preventDefault();
+  for (const t of e.changedTouches){
+    const r = fingers.get(t.identifier); if (!r) continue;
+    fingers.delete(r.id); clearTimeout(r.lp);
+    const dur = now() - r.t0;
+    if (r.group && pair && pair.ids.has(r.id)){
+      pair.done.set(r.id, { dx: t.clientX - r.x0, dy: t.clientY - r.y0 });
+      if (pair.done.size === pair.ids.size){
+        const vs = [...pair.done.values()], n = vs.length, dy = vs.reduce((a, b) => a + b.dy, 0)/n, dx = vs.reduce((a, b) => a + b.dx, 0)/n, pre = n >= 3 ? 'three' : 'two';
+        clearTimeout(pair.hold);
+        if (!pair.held){
+          if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) onGesture(pre + (dx < 0 ? 'L' : 'R'));
+          else if (dy > 60) onGesture(pre + 'Down');
+          else if (dy < -60) onGesture(pre + 'Up');
+          else if (now() - pair.t0 < .6){ if (pre === 'two') twoTapDeferred(); else onGesture('threeTap'); }
+        }
+        pair = null;
+      }
+      continue;
+    }
+    if (r.zone === 'bottom'){
+      if (r.kind === 'stick'){ onGesture('stickEnd'); if (dur < .25 && r.len > 45) onGesture('flick', r.v); }
+      else if (dur < .35) onGesture('posTap');
+    } else if (r.kind === 'stroke') strokeEnd(r);
+    else if (!r.kind && dur < .35) onGesture('punch');
+  }
+}
+pad.addEventListener('touchend', e => { endTouch(e); if (!e.touches.length) goFull(); }, { passive: false });
+pad.addEventListener('touchcancel', endTouch, { passive: false });
+
+/* ---- คีย์บอร์ด (ทดสอบบนคอมพิวเตอร์) ----
+   W/A/S/D เดิน · Q/E หัน · R กลับหลัง · Space ต่อย/คุย · X เตะ · Shift+ทิศ หลบ · F สแกน · P พิกัด · H สถานะ · T ดื่มยา · Esc เมนู */
+const keys = {};
+function keyStick(){ const s = (keys.KeyD?1:0) - (keys.KeyA?1:0), f = (keys.KeyW?1:0) - (keys.KeyS?1:0), n = Math.hypot(s, f); return n ? { s: s/n, f: f/n } : null; }
+addEventListener('keydown', e => {
+  if (mode === 'start' || keys[e.code]) return;
+  keys[e.code] = true; initAudio();
+  const k = e.code;
+  if (['KeyW','KeyA','KeyS','KeyD'].includes(k)){ const v = keyStick(); if (e.shiftKey && v) onGesture('flick', v); else if (v) onGesture(mode === 'game' ? 'stick' : 'stickStart', v); }
+  else if (k === 'KeyQ' || k === 'ArrowLeft') onGesture('turnL');
+  else if (k === 'KeyE' || k === 'ArrowRight') onGesture('turnR');
+  else if (k === 'KeyR') onGesture('about');
+  else if (k === 'Space' || k === 'Enter') onGesture('punch');
+  else if (k === 'KeyX' || k === 'ArrowUp') onGesture('kick');
+  else if (k === 'KeyF') onGesture('scan');
+  else if (k === 'KeyP') onGesture('posTap');
+  else if (k === 'KeyH') onGesture('twoTap');
+  else if (k === 'KeyT') onGesture('twoUp');
+  else if (k === 'Escape') onGesture('twoDown');
+  else return;
+  e.preventDefault();
+});
+addEventListener('keyup', e => {
+  keys[e.code] = false;
+  if (['KeyW','KeyA','KeyS','KeyD'].includes(e.code) && mode === 'game'){ const v = keyStick(); v ? onGesture('stick', v) : onGesture('stickEnd'); }
+});
+
+/* ---- เริ่มต้น ---- */
+/* เต็มจอ: ขอตอนแตะเริ่ม และขอใหม่ทุกครั้งที่แตะ ถ้าหลุดออกจากเต็มจอ
+   (ถ้าเปิดจากไอคอนบนหน้าจอหลัก จะเต็มจออยู่แล้วตั้งแต่ต้น) */
+const standalone = () => matchMedia('(display-mode: fullscreen)').matches || matchMedia('(display-mode: standalone)').matches;
+function goFull(){
+  if (standalone() || document.fullscreenElement) return;
+  const el = document.documentElement;
+  try {
+    const p = el.requestFullscreen ? el.requestFullscreen({ navigationUI: 'hide' }) : (el.webkitRequestFullscreen && el.webkitRequestFullscreen());
+    if (p && p.then) p.then(() => { try { screen.orientation.lock('portrait').catch(() => {}); } catch(e){} }).catch(() => {});
+  } catch(e){}
+}
+async function keepAwake(){ try { if (navigator.wakeLock) await navigator.wakeLock.request('screen'); } catch(e){} }
+$('start').addEventListener('click', () => {
+  initAudio(); startAmbient(); keepAwake();
+  goFull();
+  $('start').remove(); pad.focus();
+  $('live').textContent = 'เกมนี้พูดเองได้ กรุณาปิด TalkBack ก่อนเล่น';
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  say('เมืองมืด. เกมนี้พูดเองได้ ถ้าเปิด TalkBack อยู่ กรุณาปิดก่อน.', 'normal');
+  setTimeout(() => { mainMenu('normal'); }, 50);
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden){ if (mode === 'game') gameMenu(); save(); }
+  else keepAwake();
+});
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
