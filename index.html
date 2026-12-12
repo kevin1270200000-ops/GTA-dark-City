@@ -393,6 +393,7 @@ const TYPES = {
   gun:   {name:'นักเลงถือปืน',  hp:34,  evade:.4,  speed:1.4, dmg:16, cool:[1.8,3.0], freq:140,lfo:4, xp:20, gold:[8,16],  vp:.9,   atks:['shoot'],                        guard:0},
   cop:   {name:'ตำรวจ',        hp:60,  evade:.4,  speed:2.0, dmg:11, cool:[1.2,2.2], freq:105,lfo:4, xp:12, gold:[4,10],  vp:.85, atks:['jab','jab','sweep'],            guard:.3},
   copg:  {name:'ตำรวจถือปืน',   hp:50,  evade:.35, speed:1.6, dmg:14, cool:[1.6,2.6], freq:125,lfo:4, xp:18, gold:[6,14],  vp:.9,  atks:['shoot','jab'],                  guard:.1},
+  sparring:{name:'คู่ซ้อม',     hp:30,  evade:.2,  speed:1.0, dmg:3,  cool:[2.0,3.0], freq:150,lfo:3, xp:15, gold:[0,0],   vp:1.0,  atks:['jab'],                          guard:0},
   boss:  {name:'หัวหน้าแก๊ง',   hp:300, evade:.6,  speed:1.6, dmg:17, cool:[1.0,2.0], freq:46, lfo:4, xp:120,gold:[80,120],vp:.62,  atks:['jab','sweep','lunge','heavy'], guard:.3}
 };
 Object.values(TYPES).forEach(t => t.speed *= .7);
@@ -431,7 +432,7 @@ const QUESTS = [
 ];
 /* แผนที่ (y มากขึ้น = ไปทางเหนือ) */
 const ZONES = {
-  city: { name:'เมืองมืด', size:180, safe:false, roads:true, peds:10, amb:{ ft:'lowpass', f:380, g:.04, q:.6 }, rev:{ len:1.3, decay:3, level:.3 },
+  city: { name:'เมืองมืด', size:230, safe:false, roads:true, peds:10, amb:{ ft:'lowpass', f:380, g:.04, q:.6 }, rev:{ len:1.3, decay:3, level:.3 },
     intro:'เมืองใหญ่. ถนนสามสายแนวเหนือใต้ สามสายแนวตะวันออกตะวันตก ตึกอยู่สองข้างทาง. มีคนเดินบนทางเท้า.', gates:[] },
   town: { name:'เมืองเริ่มต้น', size:30, safe:true,
     amb:{ ft:'bandpass', f:450, g:.028, q:.6 }, rev:{ len:1.4, decay:3, level:.35 },
@@ -459,9 +460,9 @@ const ZONES = {
 /* ============ เมืองใหญ่: ถนน ทางเท้า ตึก คนเดินถนน ============
    ถนนกว้าง 6 ช่อง (ครึ่งละ 3) · ทางเท้าต่อออกไปอีก 3 ช่อง · ถัดจากนั้นคือตึก (ตัน เดินทะลุไม่ได้)
    ใกล้ตึก (ไม่เกิน 3 ช่อง) จะได้ยินเสียงฮัมด้านที่ตึกอยู่ — ใช้ระบบเสียงกำแพงเดิม */
-const CS = 180, ROADS = [40, 90, 140], RW = 5, SW = 8, LN = RW/2, PL = (RW + SW)/2;   // ถนนกว้าง 10 (เลนละ 5) · ทางเท้ากว้าง 3 · เมืองกว้าง 180
-const HNAME = { 40:'ถนนสุขุม', 90:'ถนนราชดำเนิน', 140:'ถนนพหลโยธิน' };      // แนวตะวันออก-ตะวันตก
-const VNAME = { 40:'ถนนเจริญกรุง', 90:'ถนนสีลม', 140:'ถนนวิภาวดี' };          // แนวเหนือ-ใต้
+const CS = 230, ROADS = [40, 90, 140, 190], RW = 5, SW = 8, LN = RW/2, PL = (RW + SW)/2;   // ถนนกว้าง 10 (เลนละ 5) · ทางเท้ากว้าง 3 · เมืองกว้าง 180
+const HNAME = { 40:'ถนนสุขุม', 90:'ถนนราชดำเนิน', 140:'ถนนพหลโยธิน', 190:'ถนนรัชดาภิเษก' };      // แนวตะวันออก-ตะวันตก
+const VNAME = { 40:'ถนนเจริญกรุง', 90:'ถนนสีลม', 140:'ถนนวิภาวดี', 190:'ถนนพระราม 9' };          // แนวเหนือ-ใต้
 const nearRoad = v => ROADS.reduce((b, r) => Math.abs(v - r) < Math.abs(v - b) ? r : b, ROADS[0]);
 const inBlock = (x, y) => Math.abs(x - nearRoad(x)) > SW && Math.abs(y - nearRoad(y)) > SW;
 function cityInfo(x, y){
@@ -506,7 +507,8 @@ const PED_KINDS = [ { n:'ลุง', vp:.8, s:1.0, b:'timid' }, { n:'ป้า',
   { n:'นักเลงถือมีด', vp:.9, s:1.7, b:'knife' }, { n:'นักเลงถือปืน', vp:.85, s:1.4, b:'gun' } ];
 const PED_LINES = [ 'สวัสดีครับ วันนี้อากาศดีนะ', 'เดินชิดทางเท้าไว้ จะได้ไม่หลงลงถนน', 'ถนนสีลมอยู่ตรงกลางเมือง ไปทางตะวันออกจากถนนเจริญกรุง',
   'ฉันกำลังรีบไปทำงาน ขอตัวก่อนนะ', 'เมืองนี้มีถนนแนวเหนือใต้สามสาย แนวตะวันออกตะวันตกอีกสามสาย', 'ได้ยินเสียงฮัมข้างตัวไหม นั่นคือตึก แปลว่ายังอยู่บนทางเท้า',
-  'ได้ยินว่าเร็วๆ นี้จะมีร้านค้าเปิดใหม่ในเมืองนะ',
+  'ตลาดกลางเมืองมีของขายเยอะ ทั้งยา เกราะ และกระสุน',
+  'โรงเรียนดนตรีมีเปียโนให้เล่น เล่นแล้วฟื้นพลังได้',
   'ที่สวนสาธารณะมีลุงคนหนึ่งนั่งฮัมเพลงอยู่ทุกวัน ใครผ่านไปก็ชวนคุย', 'โรงพยาบาลมีลิฟต์ แต่ขึ้นได้เฉพาะคนมีบัตรผู้เยี่ยมไข้นะ' ];
 function placePed(p){ if (p.axis === 'h'){ p.x = p.along; p.y = p.cross; } else { p.x = p.cross; p.y = p.along; } }
 function lite(){ return !!store.get('lite', false); }
@@ -523,7 +525,7 @@ function perfCheck(){                                                  // เค
 function makePeds(n){
   if (lite()) n = Math.min(n, 6);
   for (let i = 0; i < n; i++){
-    const K = i >= 8 ? PED_KINDS[6 + (i - 8) % 2] : PED_KINDS[i % 6], c = ROADS[Math.floor(Math.random()*3)], lane = c + (Math.random() < .5 ? -PL : PL);
+    const K = i >= 8 ? PED_KINDS[6 + (i - 8) % 2] : PED_KINDS[i % 6], c = ROADS[Math.floor(Math.random()*ROADS.length)], lane = c + (Math.random() < .5 ? -PL : PL);
     const p = { kind:'ped', name:K.n, K, axis: Math.random() < .5 ? 'h' : 'v', lane, cross:lane, along:0, dir: Math.random() < .5 ? -1 : 1, lastC:null, stepAcc:0, chatT:rnd(3,12),
       v: null, vs:{ freq:140*K.vp*rnd(.9,1.1), type:'triangle', lfo:2.2, lfoDepth:.6, filt:3, rasp:.25, raspF:2200 } };
     do { p.along = rnd(5, CS - 5); placePed(p); } while (Math.hypot(p.x - G.x, p.y - G.y) < 10);
@@ -643,7 +645,7 @@ function makeTraffic(){
   G.clock = rnd(0, 28);
   [['sedan',46.5,58,0], ['moto',46.5,70,0], ['pickup',96.5,52,Math.PI], ['sedan',33.5,100,Math.PI]].forEach(([t,x,y,h]) => G.objs.push(mkVeh(t, x, y, h, { parked:true })));
   ['sedan','pickup','moto','sedan','moto','pickup'].slice(0, lite() ? 3 : 6).forEach(t => {
-    const ax = Math.random() < .5 ? 'h' : 'v', c = ROADS[Math.floor(Math.random()*3)], dir = Math.random() < .5 ? 1 : -1, lane = laneOf(ax, dir, c);
+    const ax = Math.random() < .5 ? 'h' : 'v', c = ROADS[Math.floor(Math.random()*ROADS.length)], dir = Math.random() < .5 ? 1 : -1, lane = laneOf(ax, dir, c);
     let a, X, Y; do { a = rnd(8, CS - 8); X = ax === 'v' ? lane : a; Y = ax === 'v' ? a : lane; } while (Math.hypot(X - G.x, Y - G.y) < 20);
     const h = ax === 'v' ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI/2 : Math.PI*1.5);
     const car = mkVeh(t, X, Y, h, { ai:true, cruise:rnd(9, 13) }); car.sp = car.cruise; G.objs.push(car);
@@ -872,14 +874,15 @@ function hitPed(h, dmg, shot){
   else say(`${p.name}ร้องแล้ววิ่งหนี`, 'low');
 }
 /* ============ สถานที่ + ภารกิจ ============ */
-const PLACES = [ { n:'ธนาคาร', x:90, y:40 }, { n:'อู่ซ่อมรถ', x:140, y:40 }, { n:'โรงพยาบาล', x:40, y:90 }, { n:'ตลาดกลางเมือง', x:90, y:90 }, { n:'สถานีตำรวจ', x:140, y:90 }, { n:'สวนสาธารณะ', x:90, y:140 }, { n:'หอนาฬิกา', x:40, y:140 }, { n:'นักดนตรีข้างถนน', x:140, y:140 } ];
+const PLACES = [ { n:'ธนาคาร', x:90, y:40 }, { n:'อู่ซ่อมรถ', x:140, y:40 }, { n:'โรงพยาบาล', x:40, y:90 }, { n:'ตลาดกลางเมือง', x:90, y:90 }, { n:'สถานีตำรวจ', x:140, y:90 }, { n:'สวนสาธารณะ', x:90, y:140 }, { n:'หอนาฬิกา', x:40, y:140 }, { n:'นักดนตรีข้างถนน', x:140, y:140 },
+  { n:'ท่าเรือ', x:190, y:40 }, { n:'สนามกีฬา', x:190, y:90 }, { n:'โรงเรียนดนตรี', x:40, y:190 } ];
 /* ============ เนื้อเรื่อง ตอนที่ 1: "แผ่นเสียงของลุงชัย" ============
    ไม่มีใครบอกว่าต้องเริ่มตรงไหน ต้องเดินสำรวจ ฟังเสียงฮัมเพลงที่ลอยมาจากสวนสาธารณะ แล้วคุยกับผู้คน */
 const STORY = [
   { text:null, hint:'ยังไม่มีภารกิจ. เมืองนี้มีเรื่องเล่าอยู่เยอะ ลองเดินสำรวจและคุยกับผู้คนดู' },
-  { text:'ลุงชัยฝากบัตรเยี่ยมไข้ให้นนท์ ไปโรงพยาบาล ขึ้นลิฟต์ไปชั้น 3 หาห้อง 305 ฟังเสียงเครื่องวัดชีพจร', to:'โรงพยาบาล' },
-  { text:'นนท์ฝากกุญแจตู้เซฟหมายเลข 17 ไปที่ธนาคาร ระวังพวกที่ตามหา', to:'ธนาคาร' },
-  { text:'นักเลงสองคนดักอยู่หน้าธนาคาร ล้มพวกมันให้ได้', to:'ธนาคาร' },
+  { text:'ลุงชัยให้ไปโรงพยาบาล ขึ้นลิฟต์ไปชั้น 3 หานนท์หลานชายที่ห้อง 305 ขอรับกุญแจตู้เซฟที่ลุงฝากไว้ ฟังเสียงเครื่องวัดชีพจรหาห้อง', to:'โรงพยาบาล' },
+  { text:'ได้กุญแจตู้เซฟหมายเลข 17 จากนนท์แล้ว ไปที่ธนาคาร ระวังนักเลงที่อาจดักอยู่แถวนั้น', to:'ธนาคาร' },
+  { text:'นักเลงสองคนดักอยู่หน้าธนาคาร ล้มพวกมันให้ได้ก่อน แล้วค่อยเข้าไปเปิดตู้เซฟ', to:'ธนาคาร' },
   { text:'เข้าประตูธนาคาร ไปที่ห้องนิรภัยทางขวา เปิดตู้เซฟหมายเลข 17', to:'ธนาคาร' },
   { text:'ในตู้มีจดหมายกับแผ่นเสียง ไปหาช่างแดงที่อู่ซ่อมรถ ขับไปก็ได้ จะได้ทัน', to:'อู่ซ่อมรถ' },
   { text:'ช่างแดงบอกให้เอาแผ่นไปเปิดที่ศาลาดนตรีในสวนสาธารณะ เข้าทางประตูสวน แล้วแตะที่ศาลา', to:'สวนสาธารณะ' },
@@ -898,8 +901,8 @@ function missionText0(){
   return `${st.text}. ${st.to}อยู่${relName(r.rel)} ${cells(r.d)} ช่อง.` + (P.ch === 3 ? ` ล้มแล้ว ${P.mp || 0} จาก 2.` : '');
 }
 function advance(ch, msg, gold, xp){
-  P.ch = ch; P.mp = 0; P.gold += gold; gainXp(xp); setTimeout(SFX.quest, 200); save();
-  say(`${msg} ได้เงิน ${gold}. ${STORY[ch] && STORY[ch].text ? 'ภารกิจใหม่ ' + STORY[ch].text : 'จบเนื้อเรื่องที่มีอยู่แล้ว ขอบคุณที่เล่น. เดินเล่นและเก็บกล่องซ่อนต่อได้'}`, 'urgent');
+  P.ch = ch; P.mp = 0; P.gold += gold; gainXp(xp); setTimeout(SFX.quest, 200); save(); setNavTarget();
+  say(`${msg} ได้เงิน ${gold}. ${STORY[ch] && STORY[ch].text ? 'ภารกิจใหม่ ' + STORY[ch].text + '. เปิดเสียงนำทางไปที่หมายให้แล้ว' : 'จบเนื้อเรื่องที่มีอยู่แล้ว ขอบคุณที่เล่น. เดินเล่นและเก็บกล่องซ่อนต่อได้'}`, 'urgent');
 }
 function nearPlace(n, d = 10){ const q = placeOf(n); return Math.hypot(G.x - q.x, G.y - q.y) < d; }
 function storyTick(dt){
@@ -907,7 +910,7 @@ function storyTick(dt){
   if (!city) P.tod = ((P.tod ?? 8) + dt/90) % 24;                                // เวลาเดินต่อแม้อยู่ในตึก
   if (city) for (const q of PLACES){
     const d = Math.hypot(G.x - q.x, G.y - q.y);
-    if (d < 12 && G.nearP !== q.n){ G.nearP = q.n; say(`ถึงบริเวณ${q.n}`, 'low'); } else if (d > 16 && G.nearP === q.n) G.nearP = null;
+    if (d < 12 && G.nearP !== q.n){ G.nearP = q.n; say(`ถึงบริเวณ${q.n}${G.veh ? ' หยุดรถแล้วลงรถ' : ''}`, 'low'); } else if (d > 16 && G.nearP === q.n) G.nearP = null;
   }
   // เสียงฮัมเพลง: ลอยมาจากทางเข้าสวนในเมือง และจากลุงชัยตอนอยู่ในสวน (ได้ยินจากไกล)
   const em = G.objs.find(o => o.id === 'chai' || (o.kind === 'gate' && o.to === 'park'));
@@ -917,12 +920,12 @@ function storyTick(dt){
   }
   const fight = G.enemies.length > 0;
   if (city){
-    if (P.ch === 2 && nearPlace('ธนาคาร')){
+    if (P.ch === 2 && nearPlace('ธนาคาร', 16)){
       P.ch = 3; P.mp = 0; spawnEnemy('thug', 1, true); spawnEnemy('thug', 1, true);
       say('ถึงธนาคาร. ได้ยินเสียงฝีเท้าวิ่งมาดักหน้า นักเลงสองคน!', 'urgent');
     } else if (P.ch === 3){
       if ((P.mp || 0) >= 2) advance(4, 'ล้มครบแล้ว. ตอนนี้เข้าไปในธนาคารได้.', 30, 20);
-      else if (!fight){ if (nearPlace('ธนาคาร', 30)){ for (let i = (P.mp || 0); i < 2; i++) spawnEnemy('thug', 1, true); } else P.ch = 2; }
+      else if (!fight){ if (nearPlace('ธนาคาร', 30)){ for (let i = (P.mp || 0); i < 2; i++) spawnEnemy('thug', 1, true); say('นักเลงดักอยู่หน้าธนาคาร!', 'urgent'); } else P.ch = 2; }
     } else if (P.ch === 7) P.ch = 6; else if (P.ch === 10) P.ch = 9;                                        // ออกจากสวนกลางคัน ให้เริ่มฉากใหม่
   } else if (G.zid === 'park' && P.ch === 7){
     if ((P.mp || 0) >= 1) advance(8, 'หัวหน้าแก๊งล้มแล้ว. ลุงชัยเปิดแผ่นเสียง ในเพลงมีเสียงกระซิบบอกที่ซ่อนของ ที่แก๊งตามหามาทั้งชีวิต คือต้นฉบับเพลงที่ลุงชัยแต่งทิ้งไว้.', 300, 150);
@@ -932,16 +935,18 @@ function storyTick(dt){
     if (P.ch === 9){ P.ch = 10; P.mp = 0; boss(); spawnEnemy('copg', 1, true); say('ประตูห้องทำงานเปิด ผู้กำกับสมศักดิ์ยืนรออยู่ พร้อมตำรวจถือปืน เขารู้แล้วว่าคุณรู้ความจริง!', 'urgent'); }
     else if ((P.mp || 0) >= 1) advance(11, 'ผู้กำกับสมศักดิ์ล้มแล้ว. ตำรวจที่เหลือยอมวางอาวุธ ต้นฉบับเพลงทั้งสองครึ่งถูกส่งกลับให้ลุงชัย เสียงเพลงของเขาจะไม่ถูกใครแย่งไปอีก.', 400, 200);
     else if (!fight) boss();
+  } else if (G.zid === 'bank' && P.ch === 2){                                     // เข้าธนาคารโดยยังไม่เจอนักเลง: ได้ยินเสียงพวกมันหน้าประตู
+    P.ch = 3; P.mp = 0; say('เข้ามาในธนาคารแล้ว แต่ได้ยินเสียงนักเลงตะโกนอยู่หน้าประตู! ต้องออกไปจัดการพวกมันก่อน ถึงจะเปิดตู้ได้', 'urgent');
   }
 }
 function storyTalk(npc){
   P.ch = P.ch || 0; const sp = t => say(`${npc.name}: ${t}`, 'urgent');
   switch (npc.id){
     case 'chai':
-      if (P.ch === 0){ P.ch = 1; P.pass = true; save(); sp('อ้าว มีคนมาฟังเพลงลุงด้วย. หลานลุงชื่อนนท์ นอนป่วยอยู่โรงพยาบาล ชั้นสาม ห้องสามศูนย์ห้า ลุงเดินไปไม่ไหว. ช่วยเอาบัตรเยี่ยมไข้ใบนี้ไปให้เขาหน่อย แล้วบอกว่าลุงยังฮัมเพลงเดิมอยู่'); setTimeout(() => say(`ภารกิจใหม่ ${STORY[1].text}`, 'urgent'), 300); }
+      if (P.ch === 0){ P.ch = 1; P.pass = true; save(); setNavTarget(); sp('อ้าว มีคนมาฟังเพลงลุงด้วย. ลุงมีเรื่องรบกวน. หลานลุงชื่อนนท์ นอนป่วยอยู่โรงพยาบาล ชั้นสาม ห้องสามศูนย์ห้า. ก่อนนนท์ป่วย ลุงฝากกุญแจตู้เซฟหมายเลขสิบเจ็ดที่ธนาคารไว้กับเขา ตอนนี้แก๊งนักเลงตามหาของในตู้นั้น ลุงเดินไปไม่ไหว. ช่วยเอาบัตรเยี่ยมไข้ใบนี้ไปโรงพยาบาล ขอกุญแจจากนนท์ แล้วเอาไปเปิดตู้ที่ธนาคาร ก่อนแก๊งจะเจอ'); setTimeout(() => say(`ภารกิจใหม่ ${STORY[1].text}`, 'urgent'), 300); }
       else if (P.ch >= 11) sp('ขอบใจนะ เพลงนี้ลุงจะไม่ให้ใครแย่งไปอีก. มานั่งฟังด้วยกันไหม');
       else if (P.ch >= 8) sp('ครึ่งหลังของเพลงซ่อนอยู่ในห้องเครื่องของหอนาฬิกา ห้องนั้นเปิดตอนเที่ยงตรงเท่านั้น');
-      else sp('รีบไปเถอะ เพลงลุงรอได้ แต่คนป่วยรอไม่ได้');
+      else sp(`ลุงฝากไว้แล้วนะ ${STORY[P.ch].text}`);
       break;
     case 'nurse':
       if (!P.pass) sp('ขออภัยค่ะ เวลาเยี่ยมต้องมีบัตรผู้เยี่ยมไข้ ลิฟต์ล็อกอยู่');
@@ -951,17 +956,17 @@ function storyTalk(npc){
     case 'p204': sp('ซู่... (ผู้ป่วยหลับอยู่ ไม่ใช่คนที่ตามหา)'); break;
     case 'p301': sp('ผมห้องสามศูนย์หนึ่ง ห้องนนท์อยู่ถัดไป ได้ยินเสียงปี๊บๆ นั่นแหละ'); break;
     case 'non':
-      if (P.ch === 1) advance(2, 'นนท์: ลุงชัยเหรอ ขอบคุณที่มา. ฟังนะ กุญแจดอกนี้เปิดตู้เซฟหมายเลขสิบเจ็ดที่ธนาคาร ข้างในคือของที่แก๊งนักเลงตามหา ผมเดินไม่ไหว รีบเอาไปเก็บก่อนพวกมันมา ระวังตัวด้วย.', 40, 20);
+      if (P.ch === 1) advance(2, 'นนท์: บัตรเยี่ยมไข้ของลุงชัยนี่นา ลุงเป็นห่วงผมสินะ. ผมรอคนมารับของอยู่พอดี. กุญแจดอกนี้ลุงฝากไว้ เปิดตู้เซฟหมายเลขสิบเจ็ดที่ธนาคาร ข้างในมีของสำคัญของลุงที่แก๊งตามหา. รีบเอาไปเก็บก่อนพวกมันมา ระวังพวกมันอาจดักอยู่แถวธนาคารด้วย.', 40, 20);
       else if (P.ch === 0) sp('คุณเป็นใคร ผมไม่รู้จักนะ');
-      else sp('รีบไปธนาคารเถอะ');
+      else sp(P.ch <= 3 ? 'รีบไปธนาคารเถอะ ระวังนักเลงดักอยู่ด้วย' : 'ขอบคุณที่ช่วยลุงชัยกับผมนะ');
       break;
-    case 'teller': sp('ธนาคารปิดให้บริการแล้วค่ะ แต่ห้องนิรภัยอยู่ทางขวา ถ้ามีกุญแจ เชิญได้เลย'); break;
+    case 'teller': sp(P.ch === 3 ? 'ระวังนะคะ มีผู้ชายท่าทางไม่ดีดักอยู่หน้าธนาคาร ห้องนิรภัยอยู่ทางขวา' : 'ธนาคารปิดให้บริการแล้วค่ะ แต่ห้องนิรภัยอยู่ทางขวา ถ้ามีกุญแจ เชิญได้เลย'); break;
     case 'vault':
       if (P.ch === 4){
         tone({ f:900, type:'square', dur:.05, vol:.12 }); tone({ f:700, type:'square', dur:.05, vol:.12, delay:.25 }); tone({ f:90, type:'sawtooth', dur:.9, vol:.2, delay:.6, slide:.5 });
         setTimeout(() => advance(5, 'ไขกุญแจตู้เซฟหมายเลข 17 ได้ยินเสียงบานเหล็กเปิด พบจดหมายกับแผ่นเสียงเก่า. จดหมายเขียนว่า ส่งแผ่นนี้ให้ช่างแดงที่อู่.', 60, 30), 1300);
-      } else if (P.ch < 2) say('ตู้เซฟหมายเลข 17 ล็อกอยู่ ไม่มีกุญแจ', 'urgent');
-      else if (P.ch < 4) say('ตู้เซฟล็อกอยู่ ไว้จัดการพวกนักเลงข้างนอกก่อน', 'urgent');
+      } else if (P.ch < 2) say('ตู้เซฟหมายเลข 17 ล็อกอยู่ ยังไม่มีกุญแจ', 'urgent');
+      else if (P.ch < 4) say('มีนักเลงดักอยู่หน้าธนาคาร เปิดตู้ตอนนี้ไม่ปลอดภัย ออกไปจัดการพวกมันก่อน', 'urgent');
       else say('ตู้เซฟว่างเปล่าแล้ว', 'urgent');
       break;
     case 'dae':
@@ -994,6 +999,15 @@ function storyTalk(npc){
         ], closeList, `คุณถูกตามอยู่ ${P.heat} ดาว. `, true);
       }
       break;
+    case 'mteacher': sp('ยินดีต้อนรับ. เล่นเปียโนทางขวาแล้วใจจะสงบ พลังชีวิตจะเต็มฟรี. ผมได้ยินมาว่าลุงชัยที่สวนสาธารณะ เมื่อก่อนเป็นวาทยกรที่เก่งที่สุดในเมือง'); break;
+    case 'piano': {
+      const sc = [523, 587, 659, 784, 880, 1047]; for (let i = 0; i < 7; i++) tone({ f:sc[Math.floor(Math.random()*sc.length)], type:'triangle', dur:.8, vol:.14, delay:i*.38 });
+      P.hp = P.maxHp; save(); say('คุณเล่นเปียโนเป็นทำนองสั้นๆ เสียงก้องในห้อง ใจสงบ พลังชีวิตเต็มแล้ว', 'urgent'); break; }
+    case 'captain': sp(['หอนาฬิกาตีเที่ยงทีไร ห้องเครื่องจะมีเสียงเฟืองหมุนแปลกๆ ไม่รู้ใครเข้าไปเล่นอะไร', 'ท่าเรือนี้ของหายบ่อยตั้งแต่ผู้กำกับสมศักดิ์ย้ายมา ผมไม่กล้าพูดอะไรมาก', 'ถ้าอยากรู้ของซ่อนในเมือง ลองฟังเสียงกริ๊งๆ ตามทางเท้า หรือไปให้ทิปนักดนตรีข้างถนน'][Math.floor(Math.random()*3)]); break;
+    case 'coach':
+      if (G.enemies.length) sp('ซ้อมทีละคนนะ จัดการคนนี้ให้เสร็จก่อน');
+      else { sp('มาซ้อมกัน ตั้งการ์ดให้ดี ฟังเสียงเขาก่อนจะตี'); spawnEnemy('sparring', 1, true); }
+      break;
     case 'band':
       if (P.ch === 6){
         P.ch = 7; P.mp = 0; save(); [392, 494, 587, 740].forEach((f, i) => setTimeout(() => tone({ f, type:'sine', dur:.8, vol:.14 }), i*500));
@@ -1005,7 +1019,7 @@ function storyTalk(npc){
 }
 /* ============ ลูกเล่นของเมือง: เวลา ฝน หอนาฬิกา ของซ่อน นักดนตรีข้างถนน ============ */
 const TOWER = { x:40, y:140 };
-const CACHES = [ [33.5, 20, 'potion'], [46.5, 125, 'gold'], [96.5, 70, 'ammo'], [83.5, 160, 'gold'], [20, 96.5, 'bigPotion'], [160, 83.5, 'ammo'], [150, 133.5, 'gold'], [60, 33.5, 'potion'] ];
+const CACHES = [ [33.5, 20, 'potion'], [46.5, 125, 'gold'], [96.5, 70, 'ammo'], [83.5, 160, 'gold'], [20, 96.5, 'bigPotion'], [160, 83.5, 'ammo'], [150, 133.5, 'gold'], [60, 33.5, 'potion'], [196.5, 20, 'gold'], [30, 196.5, 'potion'], [120, 196.5, 'ammo'] ];
 function makeCaches(){
   P.found = P.found || [];
   CACHES.forEach(([x, y, kind], i) => {
@@ -1093,6 +1107,17 @@ ZONES.police = { name:'สถานีตำรวจ', size:24, safe:false, inC
   gates:[ { to:'city', x:12, y:.5, name:'ประตูออกสู่ถนน' } ] };
 ZONES.city.gates.push({ to:'tower', x:47.5, y:147, name:'ประตูหอนาฬิกา', out:{ x:46.5, y:150.5 } });
 ZONES.city.gates.push({ to:'police', x:147.5, y:97, name:'ประตูสถานีตำรวจ', out:{ x:146.5, y:100.5 } });
+ZONES.music = { name:'โรงเรียนดนตรี', size:24, safe:true, inCity:true, edge:'กำแพง', amb:HAMP, rev:{ len:2, decay:3.5, level:.4 }, intro:'ในโรงเรียนดนตรี ห้องก้องเสียง มีเสียงซ้อมไวโอลินลอยมาไกลๆ. ครูดนตรีอยู่ทางซ้าย เปียโนอยู่ทางขวา.',
+  npcs:[ { id:'mteacher', name:'ครูดนตรี', story:true, x:6, y:10, snd:{ freq:440, type:'sine', lfo:.7, lfoDepth:.4, filt:4 } },
+         { id:'piano', name:'เปียโน', story:true, x:18, y:10, snd:{ freq:262, type:'triangle', lfo:.3, lfoDepth:.3, filt:3 } } ],
+  gates:[ { to:'city', x:12, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.port = { name:'ท่าเรือ', size:40, safe:true, inCity:true, edge:'ขอบท่าเรือ', amb:{ ft:'lowpass', f:520, g:.06, q:.8 }, rev:{ len:1.2, decay:3, level:.3 }, intro:'ท่าเรือ มีเสียงคลื่นกระทบท่าและเสียงเรือโยกไปมา. กัปตันอยู่ที่ท่า.',
+  npcs:[ { id:'captain', name:'กัปตันเรือ', story:true, x:12, y:20, snd:{ freq:200, type:'sawtooth', lfo:1.1, lfoDepth:.5, filt:3 } } ], gates:[ { to:'city', x:20, y:.5, name:'ทางออกท่าเรือ' } ] };
+ZONES.stadium = { name:'สนามกีฬา', size:40, safe:false, inCity:true, edge:'กำแพงสนาม', amb:{ ft:'bandpass', f:800, g:.03, q:.4 }, rev:{ len:1.8, decay:3, level:.3 }, intro:'สนามกีฬา มีเสียงคนเชียร์อื้ออึงไกลๆ. โค้ชอยู่กลางสนาม พร้อมให้ซ้อมต่อสู้.',
+  npcs:[ { id:'coach', name:'โค้ช', story:true, x:20, y:20, snd:{ freq:280, type:'triangle', lfo:2, lfoDepth:.6, filt:4 } } ], gates:[ { to:'city', x:20, y:.5, name:'ประตูออกสู่ถนน' } ] };
+ZONES.city.gates.push({ to:'port', x:197.5, y:47, name:'ประตูท่าเรือ', out:{ x:196.5, y:50.5 } });
+ZONES.city.gates.push({ to:'stadium', x:197.5, y:97, name:'ประตูสนามกีฬา', out:{ x:196.5, y:100.5 } });
+ZONES.city.gates.push({ to:'music', x:47.5, y:197, name:'ประตูโรงเรียนดนตรี', out:{ x:46.5, y:200.5 } });
 ZONES.market = { name:'ตลาดกลางเมือง', size:30, safe:true, inCity:true, amb:{ ft:'bandpass', f:700, g:.035, q:.4 }, rev:{ len:.8, decay:3, level:.2 },
   intro:'ตลาดกลางเมือง เสียงคนพูดจอแจ. พ่อค้าอยู่ทางซ้าย ขายยา เกราะ อาวุธ และกระสุน.',
   npcs:[ { id:'shop', name:'พ่อค้า', x:8, y:14, snd:{ freq:260, type:'triangle', lfo:2.4, lfoDepth:.6, filt:4 } },
@@ -1105,6 +1130,18 @@ ZONES.city.npcs = [ { id:'dae', name:'ช่างแดง', story:true, x:146.
   { id:'busker', name:'นักดนตรีข้างถนน', story:true, x:146.5, y:146.5, snd:{ freq:262, type:'triangle', lfo:.4, lfoDepth:.3, filt:5 } } ];
 const driveOk = (x, y) => x > .5 && x < CS - .5 && y > .5 && y < CS - .5 && onRoadAt(x, y);
 function edgeAhead(v, ang){ for (let t = 3; t <= 60; t += 2) if (!driveOk(v.x + Math.sin(ang)*t, v.y + Math.cos(ang)*t)) return t; return 99; }
+function setNavTarget(){                                                        // เปิดเสียงนำทางไปจุดหมายของภารกิจให้เอง ไม่ต้องกดเลือก
+  const st = STORY[P.ch || 0]; if (!st || !st.to) return;
+  const q = placeOf(st.to); G.beacon = { name:q.n, x:q.x, y:q.y, route:true }; G.beaconT = 0;
+}
+function navAdvice(v, ni){                                                       // ที่สี่แยกหน้า ควรตรงไป เลี้ยวซ้าย เลี้ยวขวา หรือกลับรถ เพื่อไปจุดหมาย
+  const t = curTarget(); if (!t || !ni) return null;
+  const dir = Math.sign(ni.ax === 'h' ? Math.sin(v.h) : Math.cos(v.h)) || 1, hx = ni.ax === 'h' ? dir : 0, hy = ni.ax === 'v' ? dir : 0;
+  const dx = t.x - ni.x, dy = t.y - ni.y, ahead = dx*hx + dy*hy, sx = ni.ax === 'v' ? dx : 0, sy = ni.ax === 'h' ? dy : 0, side = Math.abs(sx) + Math.abs(sy);
+  if (side < 6) return ahead > -4 ? 'straight' : 'uturn';                      // จุดหมายอยู่ในแนวถนนที่ไปอยู่
+  if (ahead > 6) return 'straight';                                            // ยังต้องไปต่ออีกหลายแยก
+  return (sx*hy + sy*(-hx)) > 0 ? 'right' : 'left';                            // จุดหมายอยู่ด้านข้าง: เลี้ยวไปทางนั้น
+}
 function driveStep(dt){
   const v = G.veh, S = v.S, st = G.stick || { s:0, f:0 }, as = P.assist !== false, R = 4;
   v.ign = Math.min(1, v.ign + dt/.9); v.hit = Math.max(0, v.hit - dt); v.pedT -= dt; v.scT -= dt; v.ebT -= dt;
@@ -1170,7 +1207,14 @@ function driveStep(dt){
   // เสียงบอกทาง: สี่แยกข้างหน้า (เสียงสูง = ไฟเขียว · ต่ำหยาบ = ไฟแดง)
   if (ni && ni.dist < 44 && Math.abs(v.sp) > 1){
     const green = lightGreen(ni.ax);
-    if (v.annC !== ni.key && ni.dist > 6){ v.annC = ni.key; v.lg = green; say(`สี่แยก ${ni.name} ข้างหน้า ${cells(ni.dist)} ช่อง. ${green ? 'ไฟเขียว' : 'ไฟแดง'}`, 'normal'); }
+    if (v.annC !== ni.key && ni.dist > 6){ v.annC = ni.key; v.lg = green; {
+      const adv = navAdvice(v, ni), tg = curTarget(); let tx = '';
+      if (tg && adv){
+        tx = ' ' + ({ left:`ไป${tg.n} เลี้ยวซ้ายที่แยกนี้`, right:`ไป${tg.n} เลี้ยวขวาที่แยกนี้`, straight:`ไป${tg.n} ตรงไป`, uturn:`${tg.n}อยู่ด้านหลัง ปัดลงครึ่งบนเพื่อกลับรถ` })[adv];
+        if (as && P.autoNav !== false && (adv === 'left' || adv === 'right') && !v.sig){ v.sig = adv === 'left' ? -1 : 1; tx += ' ตั้งไฟเลี้ยวให้แล้ว'; }
+      }
+      say(`สี่แยก ${ni.name} ข้างหน้า ${cells(ni.dist)} ก้าว. ${green ? 'ไฟเขียว' : 'ไฟแดง'}.${tx}`, 'normal');
+    } }
     else if (v.annC === ni.key && v.lg !== green && ni.dist > 4){ v.lg = green; say(green ? 'ไฟเขียวแล้ว' : 'ไฟแดงแล้ว', 'normal'); }
     v.pgT -= dt;
     if (v.pgT <= 0){
@@ -1187,7 +1231,7 @@ function driveStep(dt){
   engRpm(v, thr, dt); v.eT = (v.eT || 0) + dt; if (v.eT > .04){ v.eT = 0; setEngine(v.v, v.rpm, thr, v.sp, 1); }
   updateVoice(v.v, clamp(off/3, -1, 1)*1.15, (.11 + .1*thr + .08*(v.rpm/S.red))*(v.cut > 0 ? .4 : 1), 1.2);
   const ci = cityInfo(v.x, v.y);                                                  // เข้าสู่ถนนใหม่ บอกชื่อถนนและทิศ
-  if (ci.kind === 'road' && ci.key !== v.rk){ if (v.rk !== undefined && Math.abs(v.sp) > 1) say(ci.text.replace('ลงถนน ', 'เข้าสู่') + ' มุ่งหน้า' + COMP4(v.h), 'normal'); v.rk = ci.key; }
+  if (ci.kind === 'road' && ci.key !== v.rk){ if (v.rk !== undefined && Math.abs(v.sp) > 1) say(ci.text.replace('ลงถนน ', 'เข้าสู่') + ' มุ่งหน้า' + COMP4(v.h) + (() => { const tg = curTarget(); return tg ? `. ไป${tg.n} อีก ${cells(Math.hypot(tg.x - v.x, tg.y - v.y))} ก้าว` : ''; })(), 'normal'); v.rk = ci.key; }
   v.stk = (thr > 0 && Math.abs(v.sp) < .3 && v.ign >= 1 && v.lock <= 0) ? (v.stk || 0) + dt : 0;   // ติดอยู่
   if (v.stk > 2.5){ v.stk = -4; say('ติดอยู่ มีของขวางหรือสุดทาง ลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ', 'urgent'); }
   G.x = v.x; G.y = v.y; G.fi = idx8(v.h);
@@ -1198,6 +1242,9 @@ function driveScan(){
   if (ni) t += ` อีก ${cells(ni.dist)} ช่องถึงสี่แยก ${ni.name}. ${lightGreen(ni.ax) ? 'ไฟเขียว' : 'ไฟแดง'}.`;
   t += ob ? ` ${ob.o.name || 'มีคน'}อยู่ข้างหน้า ${cells(ob.d)} ช่อง.` : ' ข้างหน้าโล่ง.';
   if (v.sig) t += ` ขอเลี้ยว${v.sig < 0 ? 'ซ้าย' : 'ขวา'}อยู่.`;
+  const tg = curTarget();
+  if (tg){ const adv = ni ? navAdvice(v, ni) : null; t += ` เป้าหมาย ${tg.n} อีก ${cells(Math.hypot(tg.x - v.x, tg.y - v.y))} ก้าว` + (adv ? ` ที่แยกหน้า ${({ left:'เลี้ยวซ้าย', right:'เลี้ยวขวา', straight:'ตรงไป', uturn:'กลับรถ' })[adv]}` : '') + '.'; }
+  else t += ' ยังไม่ได้ตั้งเป้าหมาย เปิดเมนู เลือกนำทาง.';
   say(t, 'urgent');
 }
 function driveGesture(g, a){
@@ -1261,7 +1308,7 @@ function enterZone(zid, x, y, prefix=''){
   zone.gates.forEach(g => G.objs.push({ kind:'gate', ...g, v: loopVoice({freq:330, type:'sine', lfo:7, lfoDepth:.8, filt:8, rasp:.18, raspF:5500}) }));
   G.wallV = [0,1,2,3].map(() => loopVoice({freq:110, type:'triangle', lfo:2, lfoDepth:.3, filt:3, rasp:.15, raspF:1500}));
   setAmbient(zone.amb); setReverb(zone.rev);
-  if (zone.roads){ makePeds(zone.peds || 10); makeTraffic(); makeCaches(); }
+  if (zone.roads){ makePeds(zone.peds || 10); makeTraffic(); makeCaches(); setNavTarget(); }
   mode = 'game'; last = now();
   let txt = `${prefix}${zone.name}. ${zone.intro} หัน${COMPASS[G.fi]}.`;
   if (zone.boss) txt += ' หัวหน้าแก๊งกำลังมา เตรียมตัว!';
@@ -1583,6 +1630,7 @@ function gameMenu(){
     { label: () => `ความเร็วเดิน: ${walkLv().n}`, act: () => { store.set('walkLv', (store.get('walkLv', 1) + 1) % WLV.length); say(`ความเร็วเดิน ${walkLv().n}`, 'urgent'); } },
     { label: () => `โหมดประหยัดเสียง (เครื่องช้า): ${lite() ? 'เปิด' : 'ปิด'}`, act: () => { store.set('lite', !lite()); if (lite()) trimLite(); say(`โหมดประหยัดเสียง ${lite() ? 'เปิด ลดคนเดินถนนและรถ' : 'ปิด จะมีผลเมื่อเข้าเมืองรอบหน้า'}`, 'urgent'); } },
     { label: 'บอกเวลา', act: () => { L = null; mode = 'game'; last = now(); say(timeText(), 'urgent'); } },
+    { label: () => `เลี้ยวตามเส้นทางอัตโนมัติ: ${P.autoNav === false ? 'ปิด' : 'เปิด'}`, act: () => { P.autoNav = P.autoNav === false; save(); say(`เลี้ยวตามเส้นทางอัตโนมัติ ${P.autoNav === false ? 'ปิด' : 'เปิด'}`, 'urgent'); } },
     { label: 'เรดาร์รอบตัว', act: () => { L = null; mode = 'game'; last = now(); radar(); } },
     { label: 'ตั้งค่าท่าทาง', act: () => gestureMenu(true) },
     { label: 'โรงเรียนสอนขับรถ หกบท', act: startSchool },
@@ -1672,7 +1720,7 @@ const HELPDOC = [
     ['ทางเท้ากับถนน', 'ทางเท้ามีเสียงก้าวแหลมแห้ง ถนนมีเสียงก้าวทุ้มทึบ. เกมพูดชื่อถนนเมื่อเปลี่ยนที่.'],
     ['ตึก', 'ตึกอยู่สองข้างทางและทะลุไม่ได้. เสียงฮัมข้างตัวคือตึก แปลว่ายังอยู่บนทางเท้า.'],
     ['นำทาง', 'เปิดเมนู เลือกนำทาง แล้วตามเสียงติ๊ด เสียงสูงแปลว่าหันถูกทาง. เสียงจะพาไปตามถนน ไม่ใช่เส้นตรง.'],
-    ['สถานที่', 'ธนาคาร อู่ซ่อมรถ โรงพยาบาล ตลาด สถานีตำรวจ และสวน อยู่ตามสี่แยก เลือกนำทางได้ตามชื่อ.'],
+    ['สถานที่', 'ธนาคาร อู่ซ่อมรถ โรงพยาบาล ตลาด สถานีตำรวจ สวนสาธารณะ หอนาฬิกา ท่าเรือ สนามกีฬา และโรงเรียนดนตรี อยู่ตามสี่แยก เลือกนำทางได้ตามชื่อ.'],
     ['ก้าวและช่อง', 'หนึ่งช่องที่เกมบอก เท่ากับหนึ่งก้าวเดิน. ถ้าเกมบอกว่าอีก 40 ช่อง คือเดิน 40 ก้าว. ปรับความเร็วเดินได้ในเมนู.'],
     ['ตลาดและหมอ', 'ตลาดกลางเมืองมีประตูให้เข้า ข้างในมีพ่อค้าขายยา เกราะ อาวุธ และกระสุน. หมอยาอยู่ที่ล็อบบี้โรงพยาบาล รักษาให้เลือดเต็มและบันทึกเกม.'] ] },
   { t:'ขับรถ', items:[
@@ -1681,6 +1729,7 @@ const HELPDOC = [
     ['เร่งและเบรก', 'ครึ่งล่าง ลากนิ้วขึ้นคือเร่ง. ลากลงคือเบรก และถ้าหยุดแล้วลากต่อคือถอยหลัง. ปล่อยนิ้วคือปล่อยคันเร่ง.'],
     ['เลี้ยว', 'ลากนิ้วเฉียงซ้ายหรือขวาเพื่อเลี้ยวเอง. หรือก่อนถึงแยก ปัดซ้ายหรือขวาครึ่งบน รถจะชะลอแล้วเลี้ยวให้.'],
     ['เสียงบอกทาง', 'เสียงเครื่องยนต์เลื่อนซ้ายขวาตามตำแหน่งในเลน. ใกล้สี่แยกมีเสียงปิ๊ง สูงคือไฟเขียว ต่ำหยาบคือไฟแดง. บี๊บถี่ขึ้นคือมีของขวางข้างหน้า.'],
+    ['นำทางตอนขับรถ', 'เมื่อได้ภารกิจใหม่ เกมเปิดเสียงนำทางให้เอง. ก่อนถึงสี่แยก เกมบอกว่าให้เลี้ยวซ้าย ขวา ตรงไป หรือกลับรถ เพื่อไปจุดหมาย และตั้งไฟเลี้ยวให้เอง. ปิดได้ในเมนู. แตะค้างครึ่งบนเพื่อฟังสรุป.'],
     ['ผู้ช่วยขับ', 'ช่วยเข้าเลนและเบรกฉุกเฉินให้. ปิดได้ในเมนูถ้าอยากขับเอง.'],
     ['ลงรถ', 'หยุดรถก่อน แล้วสองนิ้วปัดขึ้น. แตะค้างครึ่งบนขณะขับ ฟังสรุปถนนข้างหน้า.'],
     ['ทางตัน', 'ถนนสุดที่ขอบเมือง เกมเตือนล่วงหน้าและเบรกให้เอง. ให้ลากนิ้วลงเพื่อถอยหลัง หรือปัดลงครึ่งบนเพื่อกลับรถ.'],
@@ -1758,6 +1807,7 @@ function pickAction(g, inGame){
 /* ============ นำทาง: บอกเส้นทางเป็นคำพูด + เรดาร์ ============ */
 const COMP4 = a => ['ทิศเหนือ', 'ทิศตะวันออก', 'ทิศใต้', 'ทิศตะวันตก'][((Math.round(a/(Math.PI/2)) % 4) + 4) % 4];
 function curTarget(){
+  if (G.school) return null;                                                    // ในโรงเรียนสอนขับ ไม่มีเป้าหมายภารกิจมาแทรก
   if (G.beacon) return { n:G.beacon.name, x:G.beacon.x, y:G.beacon.y };
   const st = STORY[P.ch || 0]; if (!st || !st.to) return null;
   const q = placeOf(st.to); return { n:q.n, x:q.x, y:q.y };
@@ -1834,6 +1884,7 @@ HELPDOC.push(
   { t:'ลูกเล่นในเมือง', items:[
     ['เวลา', 'เมืองมีกลางวันกลางคืน. หอนาฬิกาตีบอกเวลาทุกชั่วโมง ฟังได้จากไกล. ดูเวลาได้ในเมนู หรือตั้งท่าทางให้บอกเวลา.'],
     ['ของซ่อน', 'มีกล่องซ่อนอยู่ตามทางเท้าทั่วเมือง ฟังเสียงกริ๊งๆ แวววาวแล้วเดินไปเก็บ ข้างในมียา เงิน หรือกระสุน.'],
+    ['โรงเรียนดนตรีและสนามกีฬา', 'โรงเรียนดนตรีมีเปียโน เล่นแล้วพลังชีวิตเต็มฟรี. สนามกีฬามีโค้ชให้ซ้อมต่อสู้กับคู่ซ้อม ได้ประสบการณ์. ท่าเรือมีกัปตันเล่าข่าว.'],
     ['นักดนตรีข้างถนน', 'เล่นเพลงอยู่ที่สี่แยกมุมใต้ตะวันออกของเมือง ให้ทิปสิบเหรียญ จะบอกทางไปกล่องซ่อนที่ใกล้ที่สุด.'] ] },
   { t:'โรงเรียนสอนขับ', items:[['แตะเพื่อเริ่มเรียนขับรถเลย', 'มีหกบท เร่ง เบรก เลี้ยวที่แยก รถขวาง บีบแตร ลงรถ. จบแล้วกลับเข้าเมืองตามเดิม.', inGame => { if (G && inGame) startSchool(); else say('ต้องอยู่ในเกมก่อน แล้วเปิดคู่มือจากเมนูในเกม หรือเลือกโรงเรียนสอนขับรถในเมนูในเกม', 'urgent'); }]] }
 );
@@ -2196,7 +2247,7 @@ function update(dt){
   if (G.beacon){
     G.beaconT -= dt;
     const r = relOf(G.beacon.x, G.beacon.y);
-    if (r.d < 1.6){ SFX.pickup(); say(`ถึง${G.beacon.name}แล้ว`, 'normal'); G.beacon = null; }
+    if (r.d < (G.beacon.route ? 12 : 1.6)){ SFX.pickup(); say(`ถึง${G.beacon.name}แล้ว ${G.veh ? 'หยุดรถ ลงรถด้วยสองนิ้วปัดขึ้น แล้วฟังเสียงประตู' : 'ฟังเสียงประตู'}`, 'normal'); G.beacon = null; }
     else if (G.beaconT <= 0){ const g2 = G.beacon.route ? (gp => relOf(gp.x, gp.y))(guidePoint(G.beacon)) : r; SFX.beacon(g2.rel, Math.abs(g2.rel) < Math.PI/8, g2.d); G.beaconT = g2.d < 5 ? .5 : 1.0; }
   }
   // บรรยากาศ
