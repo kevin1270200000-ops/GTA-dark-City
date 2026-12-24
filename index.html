@@ -703,9 +703,8 @@ function perfCheck(){                                                  // เค
   G.pl = t;
   if (G.pn === 400 && !G.pdone){ G.pdone = true; if (!lite() && G.ps/G.pn > 28){ store.set('lite', true); trimLite(); say('เครื่องดูทำงานหนัก เปิดโหมดประหยัดเสียงให้อัตโนมัติ ปิดได้ในเมนู', 'urgent'); } }
 }
-function relocatePed(p){ const sp = spawnPointNear(40, 380, true); p.ln = sp.L; p.along = sp.along; p.side = Math.random() < .5 ? -1 : 1; p.dir = Math.random() < .5 ? -1 : 1; placePed(p); }
+function relocatePed(p){ const sp = spawnPointNear(20, 210, true); p.ln = sp.L; p.along = sp.along; p.side = Math.random() < .5 ? -1 : 1; p.dir = Math.random() < .5 ? -1 : 1; placePed(p); }
 function makePeds(n){
-  if (lite()) n = Math.min(n, 6);
   for (let i = 0; i < n; i++){
     const K = i >= 8 ? PED_KINDS[6 + (i - 8) % 2] : PED_KINDS[i % 6];
     const p = { kind:'ped', name:K.n, K, ln:null, side:1, along:0, dir:1, stepAcc:0, chatT:rnd(3, 12), v:null, vs:{ freq:140*K.vp*rnd(.9, 1.1), type:'triangle', lfo:2.2, lfoDepth:.6, filt:3, rasp:.25, raspF:2200 } };
@@ -721,7 +720,7 @@ function stepPeds(dt){
     placePed(p);
     const r = relOf(p.x, p.y), RV = lite() ? 28 : 38;
     p.rlT = (p.rlT || 0) - dt;
-    if (r.d > 420 && p.rlT <= 0 && !(p.flee > 0)){ p.rlT = 3; stopVoice(p.v); p.v = null; relocatePed(p); continue; }          // ไกลเกิน ย้ายมาอยู่รอบตัวผู้เล่น
+    if (r.d > 280 && p.rlT <= 0 && !(p.flee > 0)){ p.rlT = 3; stopVoice(p.v); p.v = null; relocatePed(p); continue; }          // ไกลเกิน ย้ายมาอยู่รอบตัวผู้เล่น
     if (!p.v && p.vs && r.d < RV) p.v = loopVoice(p.vs); else if (p.v && p.vs && r.d > RV + 10){ stopVoice(p.v); p.v = null; }
     if (p.flee > 0){ p.scT = (p.scT ?? rnd(.1, .8)) - dt; if (p.scT <= 0){ p.scT = rnd(1.3, 2.6); if (r.d < 32) CRY.scream(p.K.vp, r.rel, r.d); } }
     p.stepAcc += p.K.s * dt;
@@ -820,10 +819,20 @@ function mkVeh(type, x, y, h, o = {}){
   return { kind:'veh', type, S, name: o.parked ? S.name + 'ที่จอดอยู่' : S.name, x, y, h, hT:h, sp:0, rpm:S.idle, gear:0, cut:0, ign:1, parked:!!o.parked, ai:!!o.ai, cruise:Math.min(o.cruise || 8, S.vmax), hz:rnd(0, 1), hp: type === 'moto' ? 60 : type === 'pickup' ? 140 : 100, hpMax: type === 'moto' ? 60 : type === 'pickup' ? 140 : 100, fire:0, smoke:0, lock:0, hornT:0, v: null };
 }
 function relocateCar(c){
-  const sp = spawnPointNear(90, 600, false), dir = Math.random() < .5 ? 1 : -1, L = sp.L, lane = laneOfLine(L, dir);
+  const sp = spawnPointNear(60, 380, false), dir = Math.random() < .5 ? 1 : -1, L = sp.L, lane = laneOfLine(L, dir);
   c.ln = L; c.h = L.ax === 'v' ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI/2 : Math.PI*1.5);
   c.x = L.ax === 'v' ? lane : sp.along; c.y = L.ax === 'v' ? sp.along : lane;
   c.cruise = Math.min(c.S.vmax, L.cruise*rnd(.8, 1.1)); c.sp = c.cruise*.8; c.lastNode = null;
+}
+const carCount = () => lite() ? 6 : 14, pedCount = () => lite() ? 8 : 24;                // รถและคนเดินวนอยู่รอบตัวผู้เล่น ให้ได้ยินถี่เหมือนเมืองจริง
+function makeAiCars(){
+  const T = ['sedan','pickup','moto','sedan','moto','pickup'];
+  for (let i = 0; i < carCount(); i++){ const car = mkVeh(T[i % 6], 0, 0, 0, { ai:true, cruise:9 }); relocateCar(car); G.objs.push(car); }
+}
+function applyDensityUnused(){
+  if (!G || !Z().roads) return;
+  G.objs = G.objs.filter(o => { if (o.kind === 'ped' || (o.kind === 'veh' && o.ai && !o.parked && o !== G.veh && o !== G.lastVeh)){ stopVoice(o.v); return false; } return true; });
+  makePeds(pedCount()); makeAiCars();
 }
 function makeTraffic(){
   G.clock = rnd(0, 28);
@@ -831,7 +840,7 @@ function makeTraffic(){
     const L = LBY[id], q = sidePos(L, al, sd);
     G.objs.push(mkVeh(t, q.x, q.y, L.ax === 'v' ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI/2 : Math.PI*1.5), { parked:true }));
   });
-  ['sedan','pickup','moto','sedan','moto','pickup'].slice(0, lite() ? 3 : 6).forEach(t => { const car = mkVeh(t, 0, 0, 0, { ai:true, cruise:9 }); relocateCar(car); G.objs.push(car); });
+  makeAiCars();
 }
 function honk(c){
   const r = c === G.veh ? { rel:0, d:1.5 } : relOf(c.x, c.y);
@@ -849,7 +858,7 @@ function aiChoose(c, ni, L, dir){                                              /
   c.ln = K; c.h = K.ax === 'v' ? (pick.k > 0 ? 0 : Math.PI) : (pick.k > 0 ? Math.PI/2 : Math.PI*1.5);
 }
 function aiStep(c, dt, pv){
-  if (!c.cop){ c.rlT = (c.rlT || 0) - dt; if (c.rlT <= 0){ c.rlT = 2; if (Math.hypot(c.x - G.x, c.y - G.y) > 700){ relocateCar(c); return; } } }
+  if (!c.cop){ c.rlT = (c.rlT || 0) - dt; if (c.rlT <= 0){ c.rlT = 2; if (Math.hypot(c.x - G.x, c.y - G.y) > 450){ relocateCar(c); return; } } }
   const ax = Math.abs(Math.sin(c.h)) > .5 ? 'h' : 'v', dir = Math.sign(ax === 'h' ? Math.sin(c.h) : Math.cos(c.h));
   const L = lineFor(c.x, c.y, ax, c.ln);
   if (!L){ relocateCar(c); return; }
@@ -975,6 +984,24 @@ function gymMenu(){
     { label: () => `ฝึกหนึ่งรอบ ราคา ${40 + 20*P.lvl}. ได้ค่าประสบการณ์ 30. พักได้ทุก 5 นาที`, act: () => { const c = 40 + 20*P.lvl; if (P.gymAt && Date.now() - P.gymAt < 300000){ SFX.error(); return say('ร่างกายยังเหนื่อย พักอีกสักครู่', 'urgent'); } if (P.gold < c){ SFX.error(); return say(`เงินไม่พอ ต้องมี ${c}`, 'urgent'); } P.gold -= c; P.gymAt = Date.now(); SFX.combo(); closeList(); gainXp(30); save(); say('ฝึกเสร็จ เหนื่อยแต่แข็งแรงขึ้น ได้ 30 ค่าประสบการณ์', 'urgent'); } },
     { label: 'ออกจากยิม', act: closeList }], closeList, `เงิน ${P.gold}. `, true);
 }
+function stealCar(){
+  if (G.veh) return say('คุณอยู่ในรถแล้ว', 'urgent');
+  if (!Z().roads) return say('ใช้ได้ในเมืองเท่านั้น', 'urgent');
+  let b = null;
+  for (const o of G.objs){ if (o.kind !== 'veh' || o.cop || o.wreck || o === G.veh) continue; const d = Math.hypot(o.x - G.x, o.y - G.y); if (d < 70 && (!b || d < b.d)) b = { o, d }; }
+  if (!b) return say('ไม่มีรถอยู่ใกล้', 'urgent');
+  G.steal = { o:b.o, t:0, w:0 }; if (!b.o.parked){ b.o.hold = 25; honk(b.o); }
+  const r = relOf(b.o.x, b.o.y); say(`${b.o.parked ? 'เดินไปที่' : 'สั่งรถหยุด แล้วเดินไปปล้น'}${b.o.S.name} อยู่ทาง${relName(r.rel)} ${distTxt(r.d)}`, 'urgent');
+}
+function stealTick(dt){
+  const S = G.steal, o = S.o; S.t += dt;
+  if (!G.objs.includes(o) || o.wreck || S.t > 30 || G.veh){ G.steal = null; if (!G.veh && S.t > 30){ G.aw = null; say('ขึ้นรถไม่สำเร็จ ลองใหม่', 'urgent'); } return; }
+  if (!o.parked) o.hold = Math.max(o.hold || 0, 3);
+  const d = Math.hypot(o.x - G.x, o.y - G.y);
+  if (d < 3.4 && Math.abs(o.sp) < 2.5){ G.steal = null; G.aw = null; G.stick = null; boardVeh(o); return; }
+  S.w -= dt; if (!G.aw && S.w <= 0){ S.w = 1.5; startAutoWalkQuiet({ n:o.S.name, x:o.x, y:o.y }); }
+}
+function startAutoWalkQuiet(t){ const sy = say; say = () => ({}); try { startAutoWalk(t); } finally { say = sy; } }
 function stopCar(){
   let b = null;
   for (const o of G.objs){ if (o.kind !== 'veh' || o === G.veh || !o.ai || o.cop || o.wreck) continue; const d = Math.hypot(o.x - G.x, o.y - G.y); if (d < 60 && (!b || d < b.d)) b = { o, d }; }
@@ -1392,6 +1419,7 @@ function settingsMenu(inGame){
     { label: () => `ความดังเสียงพูด ${Math.round(SPV[store.get('vS', 3)]*100)} เปอร์เซ็นต์`, act: cyc('vS', 4, 3) },
     { label: () => `ความดังเสียงเอฟเฟกต์ ${Math.round(FXV[store.get('vF', 3)]*100)} เปอร์เซ็นต์`, act: cyc('vF', 4, 3, applyVol) },
     { label: () => `ความดังเสียงบรรยากาศ ${Math.round(AMV[store.get('vA', 2)]*100)} เปอร์เซ็นต์`, act: cyc('vA', 4, 2, applyVol) },
+    { label: () => `คำแนะนำระหว่างเล่น: ${store.get('tips', true) ? 'เปิด' : 'ปิด'}`, act: () => { store.set('tips', !store.get('tips', true)); say(listItemText(), 'urgent'); } },
     { label: () => `โหมดเสียง: ${modeName()}`, act: toggleMode },
     { label: () => `โหมดประหยัดเสียง (เครื่องช้า): ${lite() ? 'เปิด' : 'ปิด'}`, act: () => { store.set('lite', !lite()); if (lite() && G) trimLite(); say(listItemText(), 'urgent'); } },
     { label: 'ย้อนกลับ', act: back }
@@ -1496,6 +1524,9 @@ ZONES.home = { name:'บ้านพัก', size:20, safe:true, inCity:true, ed
 ZONES.gym = { name:'ยิมฝึกกำลัง', size:20, safe:true, inCity:true, edge:'กำแพง', amb:{ ft:'bandpass', f:600, g:.025, q:.5 }, rev:{ len:.9, decay:2.8, level:.2 }, intro:'ยิม ได้ยินเสียงเหล็กกระทบและลมหายใจ. เทรนเนอร์อยู่กลางห้อง.',
   npcs:[ { id:'trainer', name:'เทรนเนอร์', story:true, x:10, y:13, snd:{ freq:200, type:'sawtooth', lfo:2.6, lfoDepth:.6, filt:3 } } ],
   gates:[ { to:'city', x:10, y:.5, name:'ประตูยิม' } ] };
+ZONES.dojo = { name:'ลานฝึก', size:40, safe:true, edge:'ขอบลานฝึก', amb:{ ft:'lowpass', f:500, g:.012, q:.5 }, rev:{ len:.8, decay:2.5, level:.2 },
+  intro:'ลานโล่งสำหรับฝึก ไม่มีอันตราย.',
+  npcs:[ { id:'dtarget', name:'เสียงเป้าหมาย', x:20, y:30, snd:{ freq:520, type:'sine', lfo:1.6, lfoDepth:.5, filt:6 } } ], gates:[] };
 ZONES.hosp1.npcs.push({ id:'healer', name:'หมอยา', x:6, y:18, snd:{ freq:660, type:'sine', lfo:1.1, lfoDepth:.5, filt:4 } });
 ['hosp1', 'hosp2', 'hosp3', 'bank', 'market'].forEach(k => ZONES[k].edge = 'กำแพง'); ZONES.park.edge = 'รั้วสวน';   // ในสถานที่ไม่ใช่ขอบเมือง
 ZONES.city.npcs = [ { id:'dae', name:'ช่างแดง', story:true, x:2280, y:749.5, snd:{ freq:240, type:'sawtooth', lfo:3.1, lfoDepth:.6, filt:3 } },
@@ -1870,7 +1901,7 @@ function freshProfile(){
            owned:['fist','shirt'], weapon:'fist', armor:'shirt',
            tut:0, q:0, qp:0, qActive:false, ms:0, mp:0, ch:0, pass:false, zone:'city', x:START.x, y:START.y, fi:0, kills:0, bossKills:0 };
 }
-function save(){ if (P && G){ P.zone = G.zid; P.rot = curRot; P.x = G.x; P.y = G.y; P.fi = G.fi; store.set('save', P); } }
+function save(){ if (P && P.practice) return; if (P && G && G.zid === 'dojo' && P.dojoBack){ const b = P.dojoBack; P.zone = b.zone; P.x = b.x; P.y = b.y; P.fi = b.fi || 0; store.set('save', P); return; } if (P && G){ P.zone = G.zid; P.rot = curRot; P.x = G.x; P.y = G.y; P.fi = G.fi; store.set('save', P); } }
 const atk = () => GEAR[P.weapon].atk;
 const def = () => GEAR[P.armor].def;
 
@@ -1904,7 +1935,7 @@ function enterZone(zid, x, y, prefix=''){
   G.wallV = [0,1,2,3].map(() => loopVoice({freq:110, type:'triangle', lfo:2, lfoDepth:.3, filt:3, rasp:.15, raspF:1500}));
   setAmbient(zone.amb); setReverb(zone.rev);
   if (!zone.roads) applyRot(zone, curRot);
-  if (zone.roads){ makePeds(zone.peds || 10); makeTraffic(); makeCaches(); setNavTarget(); }
+  if (zone.roads){ makePeds(pedCount()); makeTraffic(); makeCaches(); setNavTarget(); }
   mode = 'game'; last = now();
   let txt = `${prefix}${zone.name}. ${zone.intro} หัน${COMPASS[G.fi]}.`;
   if (!zone.roads){ const dg = zone.gates.find(g => g.to === 'city' || g.to === 'town'); if (dg){ const r = relOf(dg.x, dg.y); if (r.d > 1.5) txt += ` ประตูออกอยู่ทาง${relName(r.rel)}.`; } }
@@ -2266,6 +2297,7 @@ function importSave(){
 }
 function subMenu(title, items){ openList(title, [...items, { label:'ย้อนกลับ', act: gameMenu }], gameMenu, '', true); }
 function gameMenu(){
+  if (G.zid === 'dojo') return dojoMenu();
   tutEvent('menu'); G.stick = null; SFX.select();
   const sub = (title, f) => ({ label: title, act: () => f() });
   openList('เมนู', [
@@ -2280,7 +2312,7 @@ function gameMenu(){
     sub('ตัวละคร', () => subMenu('ตัวละคร', [ { label: () => `ไอเทม. ยา ${P.inv.potion}. ยาใหญ่ ${P.inv.bigPotion}`, act: itemMenu }, { label: () => `อุปกรณ์. ${GEAR[P.weapon].name} และ ${GEAR[P.armor].name}`, act: gearMenu }, { label: 'สถานะตัวละคร', act: status } ])),
     { label: 'แผนที่ แตะอ่าน', act: mapOpen },
     sub('ตั้งค่า', () => subMenu('ตั้งค่า', [ { label: 'ส่งออกเซฟสำรอง', act: exportSave }, { label: 'ตั้งค่าเสียงและการพูด', act: () => settingsMenu(true) }, { label: 'ตั้งค่าท่าทาง', act: () => gestureMenu(true) }, { label: () => `โหมดประหยัดเสียง (เครื่องช้า): ${lite() ? 'เปิด' : 'ปิด'}`, act: () => { store.set('lite', !lite()); if (lite()) trimLite(); say(`โหมดประหยัดเสียง ${lite() ? 'เปิด ลดคนเดินถนนและรถ' : 'ปิด จะมีผลเมื่อเข้าเมืองรอบหน้า'}`, 'urgent'); } }, { label: 'คัดลอกข้อมูลสำหรับแจ้งปัญหา', act: copyDiag } ])),
-    sub('ช่วยเหลือ', () => subMenu('ช่วยเหลือ', [ { label: 'คู่มือ', act: () => helpMenu(true) }, { label: () => P.tut >= 0 ? 'ข้ามบทสอน' : 'เล่นบทสอนอีกครั้ง', act: () => { L = null; mode = 'game'; last = now(); if (P.tut >= 0){ P.tut = -1; save(); say('ข้ามบทสอนแล้ว. สามนิ้วแตะ ฟังว่าต้องทำอะไร', 'urgent'); } else { P.tut = 0; setTimeout(tutSay, 500); } } }, { label: 'โรงเรียนสอนขับรถ หกบท', act: startSchool } ])),
+    sub('ช่วยเหลือ', () => subMenu('ช่วยเหลือ', [ { label: 'ท่าทางที่ควรรู้ ยังไม่เคยใช้อะไรบ้าง', act: unusedGestures }, { label: 'ลานฝึก ฝึกเดิน หัน ฟังเสียง', act: () => dojoEnter(false) }, { label: 'คู่มือ', act: () => helpMenu(true) }, { label: () => P.tut >= 0 ? 'ข้ามบทสอน' : 'เล่นบทสอนอีกครั้ง', act: () => { L = null; mode = 'game'; last = now(); if (P.tut >= 0){ P.tut = -1; save(); say('ข้ามบทสอนแล้ว. สามนิ้วแตะ ฟังว่าต้องทำอะไร', 'urgent'); } else { P.tut = 0; setTimeout(tutSay, 500); } } }, { label: 'โรงเรียนสอนขับรถ หกบท', act: startSchool } ])),
     { label: 'บันทึกและกลับเมนูหลัก', act: () => { save(); quitToMenu(); } }
   ], closeList, 'ปัดซ้ายขวาเลือก แตะตกลง. ', true);
 }
@@ -2343,6 +2375,7 @@ function mainMenu(pri='urgent'){
     ], mainMenu, 'เซฟเดิมจะหายไป. ') : loadGame(freshProfile(), true) });
   if (sv) items.push({ label: 'ส่งออกเซฟสำรอง', act: exportSave });
   items.push({ label: 'นำเข้าเซฟจากไฟล์', act: importSave });
+  items.push({ label: 'ลานฝึก ฝึกเดิน หัน ฟังเสียง', act: () => dojoEnter(true) });
   items.push({ label: 'ฝึกท่าทาง', act: () => { mode = 'practice'; L = null; say('โหมดฝึกท่าทาง. ลองทำท่าใดก็ได้ ระบบจะบอกชื่อท่า. สองนิ้วปัดลงเพื่อกลับเมนู', 'urgent'); } });
   items.push({ label: 'ตั้งค่าท่าทาง', act: () => gestureMenu(false) });
   items.push({ label: 'คู่มือ', act: () => helpMenu(false) });
@@ -2433,6 +2466,7 @@ const ACTIONS = {
   taxi:      ['เริ่มหรือเลิกงานแท็กซี่', () => taxiToggle()],
   autoGo:    ['ไปเองอัตโนมัติ เริ่มหรือหยุด (ขับหรือเดินไปเป้าหมาย)', () => autoGo()],
   stopCar:   ['สั่งรถที่อยู่ใกล้ให้หยุด', () => stopCar()],
+  steal:     ['หยุดรถที่ใกล้ที่สุดแล้วเดินไปขึ้นให้เอง (ถ้ามีคนขับคือปล้นรถ)', () => stealCar()],
   mapView:   ['แผนที่ แตะอ่าน', () => mapOpen()],
   driveMode: ['สลับโหมดขับ ปกติ จีพีเอส อัตโนมัติ', () => setDM(((G.dm || 0) + 1) % 3)],
   assist:    ['เปิดหรือปิดผู้ช่วยขับ', () => { P.assist = P.assist === false; save(); say(`ผู้ช่วยขับ ${P.assist ? 'เปิด' : 'ปิด'}`, 'urgent'); }],
@@ -2444,9 +2478,9 @@ const ACTIONS = {
   help:      ['เปิดคู่มือ', () => helpMenu(true)]
 };
 const DEFAULT_BINDS = { sh_DR:'guide', sh_UR:'radar', sh_DL:'navMission', sh_UL:'mission', sh_RD:'veh', sh_LD:'drink', sh_RU:'pos', sh_LU:'assist',
-  twoL:'mission', twoR:'guide', twoDbl:'stopCar', twoHold:'help', threeTap:'whatnow', threeUp:'veh', threeDown:'autoGo', threeL:'sigL', threeR:'sigR', threeHold:'speed' };
+  twoL:'mission', twoR:'guide', twoDbl:'steal', twoHold:'help', threeTap:'whatnow', threeUp:'veh', threeDown:'autoGo', threeL:'sigL', threeR:'sigR', threeHold:'speed' };
 const bindOf = g => { const b = (store.get('binds', null) || {})[g]; return ACTIONS[b] ? b : DEFAULT_BINDS[g]; };
-function runBind(g){ const k = bindOf(g); SFX.tick(); try { ACTIONS[k][1](); } catch(e){} }
+function runBind(g){ const k = bindOf(g); markUsed(k); SFX.tick(); try { ACTIONS[k][1](); } catch(e){} }
 function gestureMenu(inGame){
   const back = () => inGame ? gameMenu() : mainMenu();
   openList('ตั้งค่าท่าทาง', [
@@ -2691,6 +2725,7 @@ const TUT = [
 ];
 function tutSay(){ if (P && P.tut >= 0 && TUT[P.tut]){ say(TUT[P.tut].say, 'urgent'); G.tutT = 0; G.tutPos = { x:G.x, y:G.y }; } }
 function tutEvent(ev){
+  drillEvent(ev);
   if (!P || !(P.tut >= 0) || !TUT[P.tut] || TUT[P.tut].ev !== ev) return;
   P.tut++; save(); SFX.select();
   if (TUT[P.tut]) setTimeout(() => { if (G && P.tut >= 0 && TUT[P.tut]) tutSay(); }, 1800);
@@ -2702,11 +2737,161 @@ function tutTick(dt){
   if (TUT[P.tut].ev === 'walk' && Math.hypot(G.x - G.tutPos.x, G.y - G.tutPos.y) >= 6) tutEvent('walk');
   else { G.tutT = (G.tutT || 0) + dt; if (G.tutT > 12){ G.tutT = 0; say(TUT[P.tut].again, 'normal'); } }
 }
+
+
+/* ============ คำแนะนำท่าทางทีละอย่าง เรียนรู้ระหว่างเล่น ============ */
+const markUsed = k => { if (P){ P.used = P.used || {}; P.used[k] = 1; } };
+['stealCar:steal', 'mapOpen:mapView', 'taxiToggle:taxi', 'autoGo:autoGo', 'usePotion:drink', 'stopCar:stopCar', 'callCar:callCar', 'whatNow:whatnow', 'radar:radar', 'routeGuide:guide', 'navToMission:navMission', 'boardVeh:veh', 'status:status']
+  .forEach(pr => { const [n, k] = pr.split(':'), f = window[n]; if (typeof f === 'function') window[n] = function(...a){ markUsed(k); return f.apply(this, a); }; });
+const gestureFor = k => GLIST.find(g => bindOf(g) === k);
+const TIPS = [
+  { id:'whatnow', a:'whatnow', at:60,  when: () => true, intro:'ถ้างงว่าต้องทำอะไรต่อ' },
+  { id:'veh',     a:'veh',     at:0,   when: () => !G.veh && G.objs.some(o => o.kind === 'veh' && !o.wreck && Math.hypot(o.x - G.x, o.y - G.y) < 7), intro:'มีรถอยู่ใกล้ตัว' },
+  { id:'mission', a:'mission', at:100, when: () => Z().roads, intro:'อยากฟังภารกิจอีกครั้ง' },
+  { id:'navMission', a:'navMission', at:150, when: () => Z().roads && !!curTarget(), intro:'อยากให้เกมนำทางด้วยเสียงไปจุดภารกิจ' },
+  { id:'radar',   a:'radar',   at:200, when: () => true, intro:'อยากฟังว่ารอบตัวมีอะไร' },
+  { id:'drink',   a:'drink',   at:0,   when: () => P.hp < P.maxHp*.5 && (P.inv.potion || 0) > 0, intro:'พลังชีวิตเหลือน้อย' },
+  { id:'steal', a:'steal', at:30,   when: () => !G.veh && Z().roads && G.objs.some(o => o.kind === 'veh' && !o.cop && !o.wreck && Math.hypot(o.x - G.x, o.y - G.y) < 40), intro:'มีรถอยู่ใกล้ อยากได้รถมาขับ' },
+  { id:'autoGo',  a:'autoGo',  at:0,   when: () => !!G.veh && !!curTarget(), intro:'ขี้เกียจขับเอง' },
+  { id:'callCar', a:'callCar', at:300, when: () => !G.veh && Z().roads && !!P.lastCar && !!G.lastVeh && Math.hypot(G.lastVeh.x - G.x, G.lastVeh.y - G.y) > 80, intro:'รถอยู่ไกลแล้ว' },
+  { id:'map',     a:'mapView', at:360, when: () => Z().roads, intro:'อยากรู้ว่าเมืองหน้าตาเป็นยังไง ให้เปิดเมนู แล้วเลือกแผนที่ แตะอ่าน หรือใช้ท่า' },
+  { id:'taxi',    a:'taxi',    at:480, when: () => !!G.veh && Z().roads, intro:'อยากหาเงิน' }
+];
+function tipTick(dt){
+  if (!store.get('tips', true) || (P.tut >= 0) || P.practice) return;
+  G.tipT = (G.tipT || 0) + dt; G.playT = (G.playT || 0) + dt;
+  if (G.tipT < 30) return; G.tipT = 0;
+  if (G.enemies.length || P.heat > 0 || (G.taxi) || G.aw || (G.veh && G.dm > 0) || Date.now() - (P.tipLast || 0) < 75000) return;
+  P.used = P.used || {}; P.tipN = P.tipN || {};
+  for (const t of [...TIPS].sort((x, y) => x.at - y.at)){
+    if (P.used[t.a] || (P.tipN[t.id] || 0) >= 2 || G.playT < t.at) continue;
+    if ((P.tipN[t.id] || 0) === 1 && Date.now() - (P.tipLast || 0) < 240000) continue;
+    if (!t.when()) continue;
+    const g = gestureFor(t.a), name = ACTIONS[t.a][0];
+    P.tipN[t.id] = (P.tipN[t.id] || 0) + 1; P.tipLast = Date.now(); save();
+    say(g ? `เคล็ดลับ. ${t.intro} ใช้ท่า ${GNAME[g]} เพื่อ${name}` : `เคล็ดลับ. ${t.intro} เปิดเมนู ตั้งค่าท่าทาง แล้วตั้งท่าสำหรับ${name}`, 'low');
+    return;
+  }
+}
+function unusedGestures(){
+  P.used = P.used || {};
+  openList('ท่าทางที่ควรรู้', [
+    ...TIPS.map(t => ({ label: () => { const g = gestureFor(t.a); return `${ACTIONS[t.a][0]}${P.used[t.a] ? '. ใช้แล้ว' : '. ยังไม่เคยใช้'}`; },
+      act: () => { const g = gestureFor(t.a); say(g ? `${GNAME[g]}. ${ACTIONS[t.a][0]}` : 'ยังไม่ได้ตั้งท่าสำหรับสิ่งนี้ ตั้งได้ในตั้งค่าท่าทาง', 'urgent'); } })),
+    { label: 'ย้อนกลับ', act: gameMenu }], gameMenu, 'แตะเพื่อฟังว่าใช้ท่าอะไร. ', true);
+}
+/* ============ ลานฝึก: ฝึกทีละด่านจนทำเป็น ฝึกซ้ำได้ตลอด ============ */
+const stepsOf = d => Math.round(d / walkLv().st);
+const DRILLS = [
+  { id:'walk', name:'เดินตรง', say:'เดินตรง. ลากนิ้วขึ้นที่ครึ่งล่างของจอ เดินไปข้างหน้าหกก้าว แล้วปล่อยนิ้ว. เกมจะนับก้าวให้',
+    hint:'ลากนิ้วขึ้นที่ครึ่งล่างของจอ ค้างไว้ แล้วปล่อยเมื่อได้ยินว่าครบหกก้าว',
+    start(d){ d.o = { x:G.x, y:G.y }; d.idle = 0; d.n = 0; },
+    tick(d, dt){ const n = stepsOf(Math.hypot(G.x - d.o.x, G.y - d.o.y));
+      if (n !== d.n && G.stick){ d.n = n; if (n <= 6) say(String(n), 'urgent'); }
+      if (G.stick){ d.idle = 0; return; } if (n < 1) return; d.idle += dt; if (d.idle < .7) return;
+      if (n >= 6 && n <= 8) return true; d.fail = n < 6 ? `เดินได้ ${n} ก้าว ยังไม่ครบหก` : `เดินเกินไป ${n} ก้าว`; return 'retry'; } },
+  { id:'right', name:'หันขวา', say:'หันขวา. ตอนนี้คุณหันไปทางเหนือ. ครึ่งบนของจอ ปัดไปทางขวาสองครั้ง จะหันขวาเก้าสิบองศา ไปทางตะวันออก',
+    hint:'ครึ่งบนของจอ ปัดไปทางขวาสองครั้ง', start(d){ G.fi = 0; },
+    tick(d){ if (G.fi === 2) return true; if (G.fi !== 0 && G.fi !== 1){ d.fail = 'หันเลยไปหรือผิดทาง'; return 'retry'; } } },
+  { id:'left', name:'หันซ้าย', say:'หันซ้าย. ตอนนี้หันไปทางเหนือ. ครึ่งบนของจอ ปัดไปทางซ้ายสองครั้ง จะหันไปทางตะวันตก',
+    hint:'ครึ่งบนของจอ ปัดไปทางซ้ายสองครั้ง', start(d){ G.fi = 0; },
+    tick(d){ if (G.fi === 6) return true; if (G.fi !== 0 && G.fi !== 7){ d.fail = 'หันเลยไปหรือผิดทาง'; return 'retry'; } } },
+  { id:'about', name:'กลับหลัง', say:'กลับหลังหัน. ครึ่งบนของจอ ปัดลงหนึ่งครั้ง จะหันกลับหลังทันที',
+    hint:'ครึ่งบนของจอ ปัดลงหนึ่งครั้ง', start(d){ G.fi = 0; },
+    tick(d){ if (G.fi === 4) return true; if (G.fi !== 0){ d.fail = 'ใช้ปัดลงครั้งเดียวเท่านั้น'; return 'retry'; } } },
+  { id:'combo', name:'เดินแล้วเลี้ยว', say:'เดินแล้วเลี้ยว. เดินหน้าห้าก้าว แล้วหันขวา แล้วเดินอีกห้าก้าว. ทำตามลำดับ',
+    hint:'เดินห้าก้าว ปล่อยนิ้ว ปัดขวาสองครั้งที่ครึ่งบน แล้วเดินอีกห้าก้าว',
+    start(d){ G.fi = 0; d.ph = 0; d.o = { x:G.x, y:G.y }; d.idle = 0; },
+    tick(d, dt){ const n = stepsOf(Math.hypot(G.x - d.o.x, G.y - d.o.y));
+      if (d.ph === 0){ if (G.fi !== 0){ d.fail = 'หันก่อนเดินครบห้าก้าว'; return 'retry'; }
+        if (G.stick){ d.idle = 0; return; } if (n < 1) return; d.idle += dt; if (d.idle < .7) return;
+        if (n >= 5 && n <= 7){ d.ph = 1; say('ดี ครบห้าก้าว. ตอนนี้หันขวา', 'urgent'); } else { d.fail = `เดินได้ ${n} ก้าว ต้องห้าก้าว`; return 'retry'; } }
+      else if (d.ph === 1){ if (G.fi === 2){ d.ph = 2; d.o = { x:G.x, y:G.y }; d.idle = 0; say('ดี หันขวาแล้ว. เดินอีกห้าก้าว', 'urgent'); } else if (G.fi !== 0 && G.fi !== 1){ d.fail = 'หันผิดทาง'; return 'retry'; } else if (G.stick && n > 8){ d.fail = 'เดินต่อโดยยังไม่ได้หัน'; return 'retry'; } }
+      else { if (G.fi !== 2){ d.fail = 'หันผิดทาง'; return 'retry'; } if (G.stick){ d.idle = 0; return; } if (n < 1) return; d.idle += dt; if (d.idle < .7) return;
+        if (n >= 5 && n <= 7) return true; d.fail = `เดินได้ ${n} ก้าว ต้องห้าก้าว`; return 'retry'; } } },
+  { id:'ear', name:'เดินตามเสียง', say:'เดินตามเสียง. มีเสียงติ๊ดๆ อยู่ข้างหน้าไม่ไกล. ฟังว่าเสียงอยู่ซ้ายหรือขวา หันไปหา แล้วเดินให้ถึงตัวเสียง',
+    hint:'ถ้าเสียงอยู่ทางขวา ปัดขวาที่ครึ่งบนเพื่อหัน แล้วลากนิ้วขึ้นเดิน. แตะค้างครึ่งบนเพื่อสแกนหา',
+    start(d){ const t = G.objs.find(o => o.id === 'dtarget'); if (!t) return; const a = rnd(-1.2, 1.2) + (Math.random() < .5 ? 0 : Math.PI); t.x = clamp(G.x + Math.sin(a)*rnd(9, 13), 5, 35); t.y = clamp(G.y + Math.cos(a)*rnd(9, 13), 5, 35); d.t = t; d.hl = 0; },
+    tick(d, dt){ if (!d.t) return; const r = relOf(d.t.x, d.t.y); if (r.d < 2.2) return true; d.hl += dt; if (d.hl > 30){ d.hl = 0; say(`เสียงอยู่ทาง${relName(r.rel)} ห่าง ${stepsOf(r.d)} ก้าว`, 'urgent'); } } },
+  { id:'scan', name:'สแกนรอบตัว', say:'สแกนรอบตัว. แตะนิ้วเดียวค้างไว้ที่ครึ่งบนของจอ เกมจะบอกว่ารอบตัวมีอะไร', hint:'แตะค้างนิ้วเดียวที่ครึ่งบนของจอ', ev:'scan', start(){ G.fi = 0; } },
+  { id:'whatnow', name:'ถามว่าต้องทำอะไร', say:'สามนิ้วแตะพร้อมกันหนึ่งครั้ง เกมจะบอกว่าตอนนี้อยู่ไหน และต้องทำอะไร. ท่านี้ใช้ได้ทุกเมื่อที่งง', hint:'แตะสามนิ้วพร้อมกันบนจอ', ev:'whatnow', start(){} },
+  { id:'menu', name:'เมนู', say:'สองนิ้วปัดลง เพื่อเปิดเมนู. ปัดซ้ายขวาเพื่อเลือก แตะเพื่อตกลง', hint:'ปัดลงด้วยสองนิ้ว', ev:'menu', start(){} }
+];
+function drillPlace(i){ G.x = 20; G.y = 8; G.fi = 0; G.stick = null; G.aw = null; const d = G.drill.d = { idle:0, hl:0 }; DRILLS[i].start(d); }
+function drillStart(i, auto){
+  closeListQuiet(); G.drill = { i, auto, t:0, hintT:0, d:{}, over:false };
+  drillPlace(i); SFX.select();
+  say(`ด่าน ${i + 1} จาก ${DRILLS.length}. ${DRILLS[i].say}`, 'urgent');
+}
+function closeListQuiet(){ L = null; mode = 'game'; last = now(); }
+function drillEvent(ev){ const D = G && G.drill; if (D && !D.over && DRILLS[D.i].ev === ev) drillPass(); }
+function drillPass(){
+  const D = G.drill; if (!D || D.over) return; D.over = true;
+  const x = DRILLS[D.i]; P.drills = { ...(P.drills || {}), [x.id]: 1 }; save();
+  tone({ f:660, dur:.15, vol:.18 }); tone({ f:990, dur:.3, vol:.18, delay:.14 });
+  const all = DRILLS.every(q => P.drills[q.id]);
+  say(`ผ่าน! ${x.name}`, 'urgent');
+  setTimeout(() => {
+    if (!G || G.zid !== 'dojo') return;
+    if (D.auto && D.i + 1 < DRILLS.length) drillStart(D.i + 1, true);
+    else if (all && !P.drillDone){ P.drillDone = true; save(); drillEnd(); }
+    else drillMenu();
+  }, 2200);
+}
+function drillEnd(){
+  G.drill = null;
+  openList('ฝึกครบแล้ว เก่งมาก', [
+    { label: P.dojoBack ? 'ไปเล่นในเมือง' : 'กลับเมนูหลัก', act: dojoExit },
+    { label: 'ฝึกซ้ำบางด่าน', act: drillMenu }], dojoExit, 'ฝึกกลับมาได้ทุกเมื่อ จากเมนู ช่วยเหลือ. ', true);
+}
+function drillTick(dt){
+  const D = G.drill; if (!D || D.over) return;
+  const x = DRILLS[D.i]; D.t += dt; D.hintT += dt;
+  if (D.hintT > 14){ D.hintT = 0; say(x.hint, 'normal'); }
+  if (x.tick){
+    const r = x.tick(D.d, dt);
+    if (r === true) return drillPass();
+    if (r === 'retry'){ D.over = true; SFX.error(); say(`${D.d.fail}. ลองใหม่`, 'urgent'); setTimeout(() => { if (G && G.zid === 'dojo' && G.drill === D){ G.drill = { ...D, over:false, hintT:0, d:{} }; drillPlace(D.i); say(x.hint, 'urgent'); } }, 1800); }
+  }
+}
+function drillMenu(){
+  if (!P.drills) P.drills = {};
+  const done = DRILLS.filter(q => P.drills[q.id]).length;
+  openList('ลานฝึก', [
+    { label: 'ฝึกต่อเนื่องตั้งแต่ด่านแรก', act: () => drillStart(0, true) },
+    ...DRILLS.map((x, i) => ({ label: `ด่าน ${i + 1} ${x.name}${P.drills[x.id] ? '. ผ่านแล้ว' : ''}`, act: () => drillStart(i, false) })),
+    { label: 'โรงเรียนสอนขับรถ', act: () => { if (typeof startSchool === 'function') startSchool(); else say('เปิดจากเมนูหลัก', 'urgent'); } },
+    { label: P.dojoBack ? 'ออกจากลานฝึก' : 'กลับเมนูหลัก', act: dojoExit }
+  ], dojoMenu, `ผ่านแล้ว ${done} จาก ${DRILLS.length} ด่าน. `, true);
+}
+function dojoMenu(){
+  const D = G.drill; drillEvent('menu'); tutEvent('menu'); SFX.select();
+  openList('เมนูลานฝึก', [
+    { label: 'ฝึกต่อ', act: closeListQuiet },
+    { label: 'ฟังคำสั่งด่านนี้อีกครั้ง', act: () => { closeListQuiet(); if (D && !D.over) say(DRILLS[D.i].say, 'urgent'); } },
+    { label: 'เลือกด่านฝึก', act: drillMenu },
+    { label: 'ตั้งค่าเสียงและการพูด', act: () => settingsMenu(true) },
+    { label: P.dojoBack ? 'ออกจากลานฝึก' : 'กลับเมนูหลัก', act: dojoExit }
+  ], closeListQuiet, '', true);
+}
+function dojoExit(){
+  L = null; const b = P.dojoBack;
+  if (b){ P.dojoBack = null; G.drill = null; enterZone(b.zone, b.x, b.y, 'ออกจากลานฝึก. '); G.fi = b.fi || 0; save(); }
+  else { quitToMenu(); }
+}
+function dojoEnter(fromMenu){
+  if (fromMenu){ P = freshProfile(); P.tut = -1; P.practice = true; P.drills = (store.get('drillsDone', {})); P.zone = 'dojo'; G = null; enterZone('dojo', 20, 8, 'เข้าสู่'); }
+  else { P.dojoBack = { zone:G.zid, x:G.x, y:G.y, fi:G.fi }; L = null; mode = 'game'; enterZone('dojo', 20, 8, 'เข้าสู่'); }
+  G.fi = 0; setTimeout(() => { if (G && G.zid === 'dojo' && !G.drill) drillMenu(); }, 1800);
+}
 function loadGame(profile, isNew){
   P = profile; G = null; curRot = P.rot || 0;
   const zid = ZONES[P.zone] ? P.zone : 'town';
   enterZone(zid, P.x, P.y, isNew ? 'เริ่มเกมใหม่. คุณมาถึง' : '');
-  if (isNew) setTimeout(() => { if (G && P.tut === 0) say('บทสอนสั้นๆ ข้ามได้จากเมนู.', 'normal'), setTimeout(tutSay, 1800); }, 5500);
+  if (isNew){                                                                      // เริ่มเกมใหม่: ฝึกที่ลานฝึกก่อน ข้ามได้ตลอด
+    P.tut = -1; P.dojoBack = { zone:'city', x:START.x, y:START.y, fi:0 }; P.zone = 'dojo'; enterZone('dojo', 20, 8, 'เริ่มเกมใหม่. เข้าสู่'); G.fi = 0;
+    setTimeout(() => { if (G && G.zid === 'dojo' && !G.drill){ say('ก่อนเข้าเมือง ฝึกพื้นฐานสั้นๆ ก่อน. สองนิ้วปัดลงเพื่อเปิดเมนู ข้ามได้ทุกเมื่อ', 'urgent'); setTimeout(() => { if (G && G.zid === 'dojo' && !G.drill) drillStart(0, true); }, 6500); } }, 3500);
+  }
 }
 function quitToMenu(){
   if (G){ G.enemies.forEach(e => stopVoice(e.v)); G.drops.forEach(d => stopVoice(d.v)); G.objs.forEach(o => stopVoice(o.v)); G.wallV.forEach(stopVoice); }
@@ -2853,7 +3038,7 @@ function enemyStep(e, dt, zone){
   }
 }
 function update(dt){
-  const zone = Z(); tutTick(dt);
+  const zone = Z(); if (G.steal) stealTick(dt); tutTick(dt); if (G.zid === 'dojo') drillTick(dt); else tipTick(dt);
   // เดินอัตโนมัติ: ถ้าผู้เล่นแตะลากเอง = เอาคืน
   if (G.aw && !G.veh){
     if (G.stick && G.stick !== G.aw.set){ G.aw = null; say('คุณเดินเอง ปิดเดินอัตโนมัติ', 'urgent'); }
